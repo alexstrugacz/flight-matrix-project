@@ -59,7 +59,7 @@ The `.rgb565` version of each icon has 576 pixels in row order, starting at the 
 
 ## Upload the ESP32 sketch and check the display
 
-1. Open `/api/current-flight` from your development computer using the server's LAN address. For a mock server on your Mac, run `python3 api/server.py --host 0.0.0.0` and use your Mac's LAN address.
+1. Open `/api/current-flight` from your development computer using the server's LAN address. For a Windows server, use the URL printed by its installer. For a mock server on your Mac, run `python3 api/server.py --host 0.0.0.0` and use your Mac's LAN address.
 2. If you haven’t already created `firmware/flight_matrix/secrets.h`, copy `secrets.example.h` to `secrets.h`. Set the 2.4 GHz Wi-Fi credentials and paste the tested server URL into `flightApiUrl`. Git ignores `secrets.h`.
 3. In Arduino IDE Preferences, add `https://espressif.github.io/arduino-esp32/package_esp32_index.json` under **Additional Boards Manager URLs** if the ESP32 package is missing. In Boards Manager, install **esp32 by Espressif Systems 3.3.7**, then select **ESP32S3 Dev Module**. [Espressif Arduino installation](https://docs.espressif.com/projects/arduino-esp32/en/latest/installing.html)
 4. In Library Manager, install **ArduinoJson** (7.4.3), **ESP32 HUB75 LED MATRIX PANEL DMA Display** (3.1.0), and **Adafruit GFX Library** (2.0.0). Accept the library dependencies when prompted. [HUB75 library installation](https://github.com/mrcodetastic/ESP32-HUB75-MatrixPanel-DMA/tree/3.1.0#1-library-installation)
@@ -83,6 +83,24 @@ The `.rgb565` version of each icon has 576 pixels in row order, starting at the 
 3. The server puts the high byte first. If the pair were `F8 00`, the left shift turns `0xF8` into `0xF800` and the bitwise OR adds `0x00` in the low byte. The finished value has red at 31, green at 0, and blue at 0.
 4. `matrix.drawPixel(8, 9, color)` puts that color at column 8, row 9 on the panel. The library updates its display buffer. The ESP32’s DMA hardware keeps feeding the panel data while the sketch waits for the next Wi-Fi poll. [HUB75 driver](https://github.com/mrcodetastic/ESP32-HUB75-MatrixPanel-DMA/tree/3.1.0)
 
+## Run the live API on the Windows desktop
+
+The desktop can run the Python server on Windows. The setup script copies the API and artwork into `Program Files`, schedules it at startup under Windows' Local Service account, and allows inbound traffic on the local subnet on Private networks. [Task Scheduler service accounts](https://learn.microsoft.com/en-us/powershell/module/scheduledtasks/new-scheduledtaskprincipal) · [Windows Firewall rule settings](https://learn.microsoft.com/en-us/powershell/module/netsecurity/new-netfirewallrule)
+
+1. Copy or extract the project onto the desktop. If Windows marks the script as a download, open its **Properties** and select **Unblock**. Install a **machine-wide Python 3.10 or newer** so Local Service can run it. For a python.org installer with a **Customize installation** screen, select **Install for all users**. [Python on Windows](https://docs.python.org/3/using/windows.html#the-full-installer) · [PowerShell script policy](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/about/about_execution_policies/)
+2. On the desktop, open PowerShell as Administrator in the project directory. Run the command below with the actual path to the installed `python.exe`. The installer starts the task, checks the API, and prints the desktop's LAN URL. Re-running it updates the task and installed files.
+
+   ```powershell
+   powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\deploy\install-windows-task.ps1 -PythonPath 'C:\Program Files\Python314\python.exe'
+   ```
+
+3. Open the printed URL from your Mac while both machines are on the same private network. Use that URL for `flightApiUrl` in your local `secrets.h` and upload the sketch. The task uses the same Chicago-area default as the Mac server. Pass `-Latitude`, `-Longitude`, and `-RadiusNm` to target a different area.
+4. Set the desktop's sleep timeout to **Never** while plugged in. The monitor can turn off normally. Reserve the desktop's LAN IP in your router to keep the ESP32's URL stable across reboots. Stop the Mac's live server when the desktop takes over so only one server uses the upstream quota. [Windows sleep settings](https://support.microsoft.com/en-us/windows/experience/power-battery/power-settings-in-windows-11)
+
+Check the task in Task Scheduler under **Flight Matrix API**, or run `Get-ScheduledTaskInfo -TaskName 'Flight Matrix API'` in PowerShell.
+
 ## Check outage recovery
 
-The ESP32 retries Wi-Fi every 15 seconds while disconnected and resumes API polls when it gets an IP address. A failed API request leaves the last complete card on the display. The server retries a failed live fetch and resumes its normal refresh interval after a successful request.
+The ESP32 retries Wi-Fi every 15 seconds while disconnected and resumes API polls when it gets an IP address. A failed API request leaves the last complete card on the display. When the Windows PC loses access to the live feed, the server retries after 30 seconds, then increases the delay up to five minutes for continued failures. A successful refresh restores the normal five-minute interval. The server honors longer `Retry-After` delays from the provider. [adsb.lol API limits](https://www.adsb.lol/docs/open-data/api)
+
+Once the display works, stop **Flight Matrix API** in Task Scheduler and watch Serial report a request failure. Start the task again and watch the JSON return without rebooting the ESP32. To check Wi-Fi recovery independently, turn a test access point off and back on and watch for a new `Wi-Fi connected. ESP32 IP:` line.
