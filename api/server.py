@@ -1,28 +1,42 @@
 import argparse
 import json
+import os
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from threading import Event, Thread
+
+from airlines import build_icons
+from flights import LiveFlights, MOCK_FLIGHT
 
 
-MOCK_FLIGHT = {
-    "callsign": "UAL123",
-    "origin": "ORD",
-    "destination": "SFO",
-    "altitude_ft": 28000,
-    "groundspeed_kt": 462,
-}
+ICON_PATH = "/api/airline-icons/"
+ICONS = build_icons()
 
 
 class FlightRequestHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         path = self.path.partition("?")[0]
-        if path != "/api/current-flight":
-            self.send_error(HTTPStatus.NOT_FOUND)
+        if path == "/api/current-flight":
+            live = self.server.live_flights
+            card = live.card if live else MOCK_FLIGHT
+            status = HTTPStatus.OK
+            if card["status"] in ("warming_up", "feed_unavailable"):
+                status = HTTPStatus.SERVICE_UNAVAILABLE
+            self.send_bytes(status, "application/json", json.dumps(card).encode("utf-8"))
             return
 
-        body = json.dumps(MOCK_FLIGHT).encode("utf-8")
-        self.send_response(HTTPStatus.OK)
-        self.send_header("Content-Type", "application/json")
+        if path.startswith(ICON_PATH):
+            icon = ICONS.get(path[len(ICON_PATH):])
+            if icon:
+                content_type, pixels = icon
+                self.send_bytes(HTTPStatus.OK, content_type, pixels)
+                return
+
+        self.send_error(HTTPStatus.NOT_FOUND)
+
+    def send_bytes(self, status, content_type, body):
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
@@ -30,17 +44,36 @@ class FlightRequestHandler(BaseHTTPRequestHandler):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Serve sample flight data.")
+    parser = argparse.ArgumentParser(description="Serve a flight card and airline icons.")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8000)
+    parser.add_argument("--live", action="store_true", help="Fetch aircraft from adsb.lol.")
+    parser.add_argument("--lat", type=float, default=41.9786, help="Latitude (default: ORD).")
+    parser.add_argument("--lon", type=float, default=-87.9048, help="Longitude (default: ORD).")
+    parser.add_argument("--radius-nm", type=int, default=75, help="Search radius in nautical miles.")
     args = parser.parse_args()
 
+    if not (-90 <= args.lat <= 90 and -180 <= args.lon <= 180):
+        parser.error("latitude must be within [-90, 90] and longitude within [-180, 180]")
+    if not 1 <= args.radius_nm <= 250:
+        parser.error("radius must be between 1 and 250 nautical miles")
+
+    live = None
+    if args.live:
+        live = LiveFlights((args.lat, args.lon), args.radius_nm, os.getenv("ADSB_LOL_API_KEY"))
     with ThreadingHTTPServer((args.host, args.port), FlightRequestHandler) as server:
-        print(f"Serving sample flight data on {args.host}:{server.server_port}", flush=True)
+        server.live_flights = live
+        stop = Event()
+        mode = "live" if live else "mock"
+        print(f"Serving {mode} flight data on {args.host}:{server.server_port}", flush=True)
+        if live:
+            Thread(target=live.run, args=(stop,), daemon=True).start()
         try:
             server.serve_forever()
         except KeyboardInterrupt:
             pass
+        finally:
+            stop.set()
 
 
 if __name__ == "__main__":
