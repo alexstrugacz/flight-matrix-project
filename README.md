@@ -37,7 +37,7 @@ To use nearby live aircraft, stop the sample server and run the following comman
 python3 api/server.py --live --lat 41.9786 --lon -87.9048 --radius-nm 75
 ```
 
-In live mode, a background thread fetches an ADS-B snapshot and ranks airborne aircraft from the supported airlines by distance from the configured center. The server cycles through up to ten distinct nearby flights, showing each for 30 seconds. The three-letter callsign prefix identifies the airline. For example, `UAL123` selects United’s globe. A separate adsbdb callsign lookup supplies airport names and codes when the position is geographically consistent with the route. Cards with an unavailable or inconsistent route show the airline and callsign with blank route fields. [adsb.lol API](https://www.adsb.lol/docs/open-data/api) · [adsbdb callsign lookup](https://www.adsbdb.com/)
+In live mode, a background thread fetches an ADS-B snapshot and ranks airborne aircraft from the supported airlines by distance from the configured center. The server cycles through up to ten distinct nearby flights, showing each for 30 seconds. The three-letter callsign prefix identifies the airline. For example, `UAL123` selects United’s globe. Live cards show callsign, aircraft type, altitude, groundspeed, and distance using ADS-B position data. The sample card includes an example origin and destination. [adsb.lol API](https://www.adsb.lol/docs/open-data/api)
 
 The server reuses one snapshot for five minutes, regardless of how often the board polls. That’s up to 288 position requests per day from one server, within adsb.lol’s documented 500-per-day anonymous limit per IP. If you have a key, export `ADSB_LOL_API_KEY` before starting Python. [adsb.lol quota and data license](https://www.adsb.lol/docs/open-data/api)
 
@@ -47,14 +47,18 @@ The server reuses one snapshot for five minutes, regardless of how often the boa
 | --- | --- |
 | `status`, `source`, `observed_at` | `flight` for a selected aircraft, plus `mock` or `adsb.lol` and the UTC position time if available. |
 | `callsign`, `airline_icao`, `airline_name`, `aircraft_type` | For the sample, `UAL123`, `UAL`, `United`, `B738`. |
-| `origin`, `destination`, `origin_name`, `destination_name`, `route_source` | IATA airport codes where available, otherwise ICAO codes. Route fields are `null` when lookup fails or the position fails the route check. |
+| `origin`, `destination`, `origin_name`, `destination_name`, `route_source` | Route fields used by the sample card. Live ADS-B cards leave them blank. |
 | `origin_display_name`, `destination_display_name` | Short ASCII airport labels for the LEDs. The server abbreviates `International` and can use the airport's city when the full name is too wide. |
 | `altitude_ft`, `groundspeed_kt`, `distance_nm` | Altitude in feet, speed in knots, distance from the configured point in nautical miles. Unavailable measurements are `null`. |
 | `icon_url`, `icon_preview_url` | Paths relative to the same server for the matrix bitmap and the browser preview. |
 
 `GET /healthz` checks the HTTP process independently of the upstream flight feed.
 
-Live mode also returns `200` with `status: "no_flight"` when there’s no matching aircraft, or `503` with `status: "warming_up"` or `"feed_unavailable"` while the feed loads or on an upstream error. These responses carry `status` and `source`.
+Live mode also returns `200` with `status: "no_flight"` when the snapshot yields no matching aircraft, or `503` with `status: "warming_up"` or `"feed_unavailable"` while the feed loads or on an upstream error. These responses carry `status` and `source`.
+
+### Weather mode
+
+While the display is running, tap **BOOT** once to show the weather, and tap it again to return to flights. Weather alternates every ten seconds between current conditions and the next six hours. The current page shows the temperature, feels-like temperature, humidity, and wind, plus today's high, low, and peak hourly precipitation probability. The forecast page shows local hours, a temperature trend, and hourly precipitation chances. The weather uses the same configured area, rounded to two decimal places for the weather request. `GET /api/weather` returns the conditions and hourly forecast, with sample data when the server runs without `--live`. Weather data by [Open-Meteo](https://open-meteo.com/).
 
 ### See the icons
 

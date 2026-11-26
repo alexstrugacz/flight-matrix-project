@@ -64,6 +64,8 @@ The default is Chicago O'Hare within 75 nautical miles. Override it with `--lat`
 
 For everyday use, move the controller's USB cable from the Mac to a 5 V USB wall charger and keep the cable connected to the controller port labeled **USB**. Keep each panel on its own 5 V adapter. The ESP32 fetches cards over Wi-Fi, so keep the local API host awake and on the same network.
 
+Tap **BOOT** while the display is running to switch between flights and weather. The display starts in flight mode after power-up. The flight card shows a moving plane and contrail. Weather switches between current conditions and the hourly forecast every ten seconds. The current conditions icon changes with the weather and uses a moon for clear or partly cloudy skies after dark.
+
 | Symptom | Check |
 | --- | --- |
 | No new Arduino port | Use a known USB data cable, connect directly, and use **BOOT** + **RST**. |
