@@ -2,13 +2,19 @@
 #include <ESP32-HUB75-MatrixPanel-I2S-DMA.h>
 #include <HTTPClient.h>
 #include <NetworkClient.h>
+#include <NetworkClientSecure.h>
+#include <StreamString.h>
 #include <WiFi.h>
+#include <time.h>
 
 #include "secrets.h"
 
-constexpr unsigned long pollIntervalMs = 5000;
+constexpr unsigned long localPollIntervalMs = 5000;
+constexpr unsigned long cloudPollIntervalMs = 30000;
 constexpr unsigned long wifiRetryIntervalMs = 15000;
-constexpr int requestTimeoutMs = 3000;
+constexpr int localTimeoutMs = 3000;
+constexpr int cloudTimeoutMs = 8000;
+constexpr time_t earliestValidTime = 1704067200;  // 2024-01-01 UTC
 constexpr uint16_t panelWidth = 64;
 constexpr uint16_t panelHeight = 64;
 constexpr uint16_t panelCount = 2;  // Set to 1 for single-panel bring-up.
@@ -19,6 +25,12 @@ constexpr int iconSize = 24;
 constexpr int iconByteCount = iconSize * iconSize * 2;
 constexpr int iconX = 8;
 constexpr int iconY = 8;
+constexpr int maxFlightBytes = 4096;
+
+// The Arduino ESP32 core links ESP-IDF's public root certificate bundle.
+extern const uint8_t rootBundleStart[] asm("_binary_x509_crt_bundle_start");
+extern const uint8_t rootBundleEnd[] asm("_binary_x509_crt_bundle_end");
+const bool useHttps = strncmp(flightApiUrl, "https://", 8) == 0;
 
 struct FlightCard {
   String iconPath;
@@ -62,38 +74,75 @@ bool beginMatrix() {
   return true;
 }
 
-bool getResponse(HTTPClient& http, NetworkClient& client, const String& url) {
-  http.setConnectTimeout(requestTimeoutMs);
-  http.setTimeout(requestTimeoutMs);
+void drawStartupPattern() {
+  const uint16_t white = matrix.color565(150, 150, 150);
+  for (int tile = 0; tile < panelCount; ++tile) {
+    const int x = tile * panelWidth;
+    matrix.drawRect(x + 1, 1, panelWidth - 2, panelHeight - 2, white);
+    matrix.fillRect(x + 10, 12, 12, 12, matrix.color565(255, 0, 0));
+    matrix.fillRect(x + 26, 12, 12, 12, matrix.color565(0, 255, 0));
+    matrix.fillRect(x + 42, 12, 12, 12, matrix.color565(0, 0, 255));
+    matrix.setTextSize(1);
+    matrix.setTextColor(white);
+    matrix.setCursor(x + 11, 38);
+    matrix.print("PANEL ");
+    matrix.print(tile + 1);
+  }
+}
+
+bool fetchBody(const String& url, const char* contentType, int maxBytes, StreamString& body) {
+  NetworkClient localClient;
+  NetworkClientSecure tlsClient;
+  if (useHttps) {
+    const size_t bundleSize = reinterpret_cast<uintptr_t>(rootBundleEnd) -
+                              reinterpret_cast<uintptr_t>(rootBundleStart);
+    tlsClient.setCACertBundle(rootBundleStart, bundleSize);
+    tlsClient.setHandshakeTimeout(cloudTimeoutMs / 1000);
+  }
+  NetworkClient& client = useHttps ? static_cast<NetworkClient&>(tlsClient) : localClient;
+  HTTPClient http;
+  const int timeoutMs = useHttps ? cloudTimeoutMs : localTimeoutMs;
+  http.setConnectTimeout(timeoutMs);
+  http.setTimeout(timeoutMs);
+  http.setReuse(false);
 
   if (!http.begin(client, url)) {
     Serial.println("Could not open the server URL. Check flightApiUrl in secrets.h.");
     return false;
   }
+  const char* headers[] = {"Content-Type"};
+  http.collectHeaders(headers, 1);
   const int status = http.GET();
-  if (status == HTTP_CODE_OK) {
-    return true;
-  }
   if (status < 0) {
     Serial.printf("Request failed: %s\n", HTTPClient::errorToString(status).c_str());
-  } else {
-    Serial.printf("Server returned HTTP %d\n", status);
+    return false;
   }
-  return false;
+  if (status != HTTP_CODE_OK) {
+    Serial.printf("Server returned HTTP %d\n", status);
+    return false;
+  }
+  if (!http.header("Content-Type").startsWith(contentType) || http.getSize() > maxBytes) {
+    Serial.println("Unexpected API response type or size.");
+    return false;
+  }
+  // HTTPClient splits chunked responses into their original bytes for hosted proxies.
+  const int received = http.writeToStream(&body);
+  if (received <= 0 || received > maxBytes) {
+    Serial.printf("Invalid API response length: %d\n", received);
+    return false;
+  }
+  return true;
 }
 
 bool fetchFlight(FlightCard& card) {
-  NetworkClient client;
-  HTTPClient http;
-  if (!getResponse(http, client, flightApiUrl)) {
+  StreamString body;
+  if (!fetchBody(flightApiUrl, "application/json", maxFlightBytes, body)) {
     return false;
   }
-  const String body = http.getString();
-  http.end();
-  Serial.println(body);
+  Serial.println(body.c_str());
 
   JsonDocument flight;
-  const DeserializationError error = deserializeJson(flight, body);
+  const DeserializationError error = deserializeJson(flight, body.c_str(), body.length());
   if (error) {
     Serial.printf("Could not parse flight JSON: %s\n", error.c_str());
     return false;
@@ -137,22 +186,15 @@ bool fetchIcon(const String& iconPath, uint8_t (&pixels)[iconByteCount]) {
   }
   iconUrl += iconPath;
 
-  NetworkClient client;
-  HTTPClient http;
-  if (!getResponse(http, client, iconUrl)) {
+  StreamString body;
+  if (!fetchBody(iconUrl, "application/octet-stream", iconByteCount, body)) {
     return false;
   }
-  if (http.getSize() != iconByteCount) {
-    Serial.printf("Expected %d icon bytes, got Content-Length %d\n", iconByteCount, http.getSize());
+  if (body.length() != sizeof(pixels)) {
+    Serial.printf("Expected %d icon bytes, received %u\n", iconByteCount, body.length());
     return false;
   }
-
-  const size_t received = http.getStream().readBytes(pixels, sizeof(pixels));
-  http.end();
-  if (received != sizeof(pixels)) {
-    Serial.printf("Incomplete icon: received %u bytes\n", static_cast<unsigned>(received));
-    return false;
-  }
+  memcpy(pixels, body.c_str(), sizeof(pixels));
   return true;
 }
 
@@ -244,6 +286,10 @@ void updateCurrentFlight() {
 void setup() {
   Serial.begin(115200);
   matrixReady = beginMatrix();
+  if (matrixReady) {
+    drawStartupPattern();
+    Serial.printf("HUB75 ready: %dx%d\n", displayWidth, panelHeight);
+  }
   WiFi.mode(WIFI_STA);
   WiFi.setAutoReconnect(true);
   WiFi.begin(wifiSsid, wifiPassword);
@@ -256,10 +302,20 @@ void loop() {
     if (!wifiWasConnected) {
       Serial.print("Wi-Fi connected. ESP32 IP: ");
       Serial.println(WiFi.localIP());
+      if (useHttps && time(nullptr) < earliestValidTime) {
+        configTime(0, 0, "time.google.com", "pool.ntp.org");
+      }
       wifiWasConnected = true;
     }
     lastWifiAttemptMs = now;
+    if (useHttps && time(nullptr) < earliestValidTime) {
+      Serial.println("Waiting for internet time for HTTPS...");
+      delay(localPollIntervalMs);
+      return;
+    }
     updateCurrentFlight();
+    delay(useHttps ? cloudPollIntervalMs : localPollIntervalMs);
+    return;
   } else {
     wifiWasConnected = false;
     Serial.println("Waiting for Wi-Fi...");
@@ -269,5 +325,5 @@ void loop() {
       WiFi.reconnect();
     }
   }
-  delay(pollIntervalMs);
+  delay(localPollIntervalMs);
 }
