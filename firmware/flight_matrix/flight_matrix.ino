@@ -48,7 +48,15 @@ struct FlightCard {
   }
 };
 
-MatrixPanel_I2S_DMA matrix;
+// GPIO numbers for the Waveshare board's onboard HUB75 connector.
+constexpr HUB75_I2S_CFG::i2s_pins panelPins = {
+  4, 5, 6, 7, 15, 16,  // R1, G1, B1, R2, G2, B2
+  18, 8, 3, 42, 9,     // A, B, C, D, E
+  40, 2, 41            // LAT, OE, CLK
+};
+// Construct with the actual dimensions so the graphics library and DMA agree.
+const HUB75_I2S_CFG panelConfig(panelWidth, panelHeight, panelCount, panelPins);
+MatrixPanel_I2S_DMA matrix(panelConfig);
 bool matrixReady = false;
 bool wifiWasConnected = false;
 unsigned long lastWifiAttemptMs = 0;
@@ -57,14 +65,7 @@ FlightCard displayedCard;
 uint8_t displayedIcon[iconByteCount];
 
 bool beginMatrix() {
-  // GPIO numbers for the Waveshare board's onboard HUB75 connector.
-  HUB75_I2S_CFG::i2s_pins pins = {
-    4, 5, 6, 7, 15, 16,  // R1, G1, B1, R2, G2, B2
-    18, 8, 3, 42, 9,     // A, B, C, D, E
-    40, 2, 41           // LAT, OE, CLK
-  };
-  HUB75_I2S_CFG config(panelWidth, panelHeight, panelCount, pins);
-  if (!matrix.begin(config)) {
+  if (!matrix.begin()) {
     Serial.println("Could not start the HUB75 display.");
     return false;
   }
@@ -288,7 +289,7 @@ void setup() {
   matrixReady = beginMatrix();
   if (matrixReady) {
     drawStartupPattern();
-    Serial.printf("HUB75 ready: %dx%d\n", displayWidth, panelHeight);
+    Serial.printf("HUB75 ready: %dx%d\n", matrix.width(), matrix.height());
   }
   WiFi.mode(WIFI_STA);
   WiFi.setAutoReconnect(true);
