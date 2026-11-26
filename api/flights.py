@@ -1,30 +1,24 @@
-import json
 import math
 import re
 from collections import deque
-from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
-from http.client import HTTPException
 from threading import Lock
 from time import monotonic
 from unicodedata import normalize
 from urllib.error import HTTPError
-from urllib.request import Request, urlopen
 
 from airlines import AIRLINES, FALLBACK_ICON
+from upstream import UPSTREAM_ERRORS, fetch_json, is_number
 
 
 ADSB_URL = "https://api.adsb.lol/v2/point"
-ROUTE_URL = "https://api.adsbdb.com/v0/callsign"
 REFRESH_SECONDS = 300
 ROTATION_SECONDS = 30
 FLIGHTS_PER_SNAPSHOT = REFRESH_SECONDS // ROTATION_SECONDS
-ROUTE_LOOKUP_WORKERS = 3
 FIRST_RETRY_SECONDS = 30
 MAX_POSITION_AGE_SECONDS = 30
 FEED_SOURCE = "adsb.lol"
-UPSTREAM_ERRORS = (OSError, HTTPException, ValueError)
 
 
 def airport_display_name(name, city):
@@ -74,16 +68,6 @@ MOCK_FLIGHT = flight_card(
 )
 
 
-def fetch_json(url, headers=None):
-    request = Request(url, headers=headers or {})
-    with urlopen(request, timeout=4) as response:
-        return json.load(response)
-
-
-def is_number(value):
-    return type(value) in (int, float) and math.isfinite(value)
-
-
 def distance_nm(start, end):
     """Great-circle distance using the haversine formula."""
     lat1, lon1 = map(math.radians, start)
@@ -119,41 +103,6 @@ def nearby_airliners(aircraft, center, radius_nm):
     return sorted(candidates, key=lambda candidate: candidate[2])
 
 
-def lookup_route(callsign, position):
-    try:
-        payload = fetch_json(f"{ROUTE_URL}/{callsign}")
-    except UPSTREAM_ERRORS:
-        return None
-
-    response = payload.get("response") if isinstance(payload, dict) else None
-    route = response.get("flightroute") if isinstance(response, dict) else None
-    if not isinstance(route, dict) or route.get("callsign_icao") != callsign:
-        return None
-    origin, destination = route.get("origin"), route.get("destination")
-    if not isinstance(origin, dict) or not isinstance(destination, dict):
-        return None
-
-    start = origin.get("latitude"), origin.get("longitude")
-    end = destination.get("latitude"), destination.get("longitude")
-    if not all(is_number(coordinate) for coordinate in (*start, *end)):
-        return None
-
-    # A reused callsign can map to an old route. Reject large geographic detours.
-    direct = distance_nm(start, end)
-    via_aircraft = distance_nm(start, position) + distance_nm(position, end)
-    if via_aircraft > direct * 1.10 + 30:
-        return None
-
-    origin_code = origin.get("iata_code") or origin.get("icao_code")
-    destination_code = destination.get("iata_code") or destination.get("icao_code")
-    if not origin_code or not destination_code:
-        return None
-    return (
-        {"code": origin_code, "name": origin.get("name"), "city": origin.get("municipality")},
-        {"code": destination_code, "name": destination.get("name"), "city": destination.get("municipality")},
-    )
-
-
 def build_live_card(candidate, snapshot_ms):
     plane, callsign, distance = candidate
     speed = plane.get("gs")
@@ -162,11 +111,9 @@ def build_live_card(candidate, snapshot_ms):
         position_time = snapshot_ms / 1000 - plane["seen_pos"]
         observed_at = datetime.fromtimestamp(position_time, timezone.utc).isoformat(timespec="seconds")
 
-    route = lookup_route(callsign, (plane["lat"], plane["lon"]))
     return flight_card(
         callsign, plane.get("t") or None, plane["alt_baro"], round(speed) if is_number(speed) else None,
-        source=FEED_SOURCE, observed_at=observed_at, distance_nm=round(distance, 1), route=route,
-        route_source="adsbdb" if route else None,
+        source=FEED_SOURCE, observed_at=observed_at, distance_nm=round(distance, 1),
     )
 
 
@@ -243,9 +190,5 @@ class LiveFlights:
             unique.setdefault(candidate[1], candidate)
             if len(unique) == FLIGHTS_PER_SNAPSHOT:
                 break
-        if not unique:
-            return []
-
         snapshot_ms = payload.get("now")
-        with ThreadPoolExecutor(max_workers=ROUTE_LOOKUP_WORKERS) as pool:
-            return list(pool.map(lambda candidate: build_live_card(candidate, snapshot_ms), unique.values()))
+        return [build_live_card(candidate, snapshot_ms) for candidate in unique.values()]

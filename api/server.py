@@ -7,6 +7,7 @@ from threading import Event, Thread
 
 from airlines import build_icons
 from flights import LiveFlights, MOCK_FLIGHT
+from weather import LiveWeather, MOCK_WEATHER
 
 
 ICON_PATH = "/api/airline-icons/"
@@ -23,11 +24,12 @@ class FlightRequestHandler(BaseHTTPRequestHandler):
 
         if path == "/api/current-flight":
             live = self.server.live_flights
-            card = live.card if live else MOCK_FLIGHT
-            status = HTTPStatus.OK
-            if card["status"] in ("warming_up", "feed_unavailable"):
-                status = HTTPStatus.SERVICE_UNAVAILABLE
-            self.send_bytes(status, "application/json", json.dumps(card).encode("utf-8"))
+            self.send_card(live.card if live else MOCK_FLIGHT)
+            return
+
+        if path == "/api/weather":
+            live = self.server.live_weather
+            self.send_card(live.card if live else MOCK_WEATHER)
             return
 
         if path.startswith(ICON_PATH):
@@ -39,6 +41,12 @@ class FlightRequestHandler(BaseHTTPRequestHandler):
 
         self.send_error(HTTPStatus.NOT_FOUND)
 
+    def send_card(self, card):
+        status = HTTPStatus.OK
+        if card["status"] in ("warming_up", "feed_unavailable"):
+            status = HTTPStatus.SERVICE_UNAVAILABLE
+        self.send_bytes(status, "application/json", json.dumps(card).encode("utf-8"))
+
     def send_bytes(self, status, content_type, body):
         self.send_response(status)
         self.send_header("Content-Type", content_type)
@@ -49,10 +57,10 @@ class FlightRequestHandler(BaseHTTPRequestHandler):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Serve a flight card and airline icons.")
+    parser = argparse.ArgumentParser(description="Serve flight cards, airline icons and weather.")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=os.getenv("PORT", "8000"))
-    parser.add_argument("--live", action="store_true", help="Fetch aircraft from adsb.lol.")
+    parser.add_argument("--live", action="store_true", help="Fetch flights and weather for the configured area.")
     parser.add_argument("--lat", type=float, default=os.getenv("FLIGHT_LAT", "41.9786"),
                         help="Latitude (default: FLIGHT_LAT or ORD).")
     parser.add_argument("--lon", type=float, default=os.getenv("FLIGHT_LON", "-87.9048"),
@@ -66,16 +74,21 @@ def main():
     if not 1 <= args.radius_nm <= 250:
         parser.error("radius must be between 1 and 250 nautical miles")
 
-    live = None
+    live_flights = None
+    live_weather = None
     if args.live:
-        live = LiveFlights((args.lat, args.lon), args.radius_nm, os.getenv("ADSB_LOL_API_KEY"))
+        center = args.lat, args.lon
+        live_flights = LiveFlights(center, args.radius_nm, os.getenv("ADSB_LOL_API_KEY"))
+        live_weather = LiveWeather(center)
     with ThreadingHTTPServer((args.host, args.port), FlightRequestHandler) as server:
-        server.live_flights = live
+        server.live_flights = live_flights
+        server.live_weather = live_weather
         stop = Event()
-        mode = "live" if live else "mock"
-        print(f"Serving {mode} flight data on {args.host}:{server.server_port}", flush=True)
-        if live:
-            Thread(target=live.run, args=(stop,), daemon=True).start()
+        mode = "live" if args.live else "mock"
+        print(f"Serving {mode} flights and weather on {args.host}:{server.server_port}", flush=True)
+        if args.live:
+            Thread(target=live_flights.run, args=(stop,), daemon=True).start()
+            Thread(target=live_weather.run, args=(stop,), daemon=True).start()
         try:
             server.serve_forever()
         except KeyboardInterrupt:

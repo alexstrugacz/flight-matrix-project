@@ -31,7 +31,7 @@ if ($LASTEXITCODE -ne 0) {
     throw 'Choose the full path to a machine-wide Python 3.10 or newer interpreter.'
 }
 
-$runtimeFiles = @('api/server.py', 'api/flights.py', 'api/airlines.py', 'assets/airlines.json')
+$runtimeFiles = @('api/server.py', 'api/flights.py', 'api/weather.py', 'api/upstream.py', 'api/airlines.py', 'assets/airlines.json')
 foreach ($file in $runtimeFiles) {
     if (-not (Test-Path -LiteralPath (Join-Path $source $file) -PathType Leaf)) {
         throw "Missing $file. Extract the complete Flight Matrix bundle before running setup."
