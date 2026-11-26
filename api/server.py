@@ -16,6 +16,11 @@ ICONS = build_icons()
 class FlightRequestHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         path = self.path.partition("?")[0]
+        if path == "/healthz":
+            # The HTTP server can be healthy while the upstream feed is unavailable.
+            self.send_bytes(HTTPStatus.OK, "application/json", b'{"status":"ok"}')
+            return
+
         if path == "/api/current-flight":
             live = self.server.live_flights
             card = live.card if live else MOCK_FLIGHT
@@ -46,11 +51,14 @@ class FlightRequestHandler(BaseHTTPRequestHandler):
 def main():
     parser = argparse.ArgumentParser(description="Serve a flight card and airline icons.")
     parser.add_argument("--host", default="127.0.0.1")
-    parser.add_argument("--port", type=int, default=8000)
+    parser.add_argument("--port", type=int, default=os.getenv("PORT", "8000"))
     parser.add_argument("--live", action="store_true", help="Fetch aircraft from adsb.lol.")
-    parser.add_argument("--lat", type=float, default=41.9786, help="Latitude (default: ORD).")
-    parser.add_argument("--lon", type=float, default=-87.9048, help="Longitude (default: ORD).")
-    parser.add_argument("--radius-nm", type=int, default=75, help="Search radius in nautical miles.")
+    parser.add_argument("--lat", type=float, default=os.getenv("FLIGHT_LAT", "41.9786"),
+                        help="Latitude (default: FLIGHT_LAT or ORD).")
+    parser.add_argument("--lon", type=float, default=os.getenv("FLIGHT_LON", "-87.9048"),
+                        help="Longitude (default: FLIGHT_LON or ORD).")
+    parser.add_argument("--radius-nm", type=int, default=os.getenv("FLIGHT_RADIUS_NM", "75"),
+                        help="Search radius (default: FLIGHT_RADIUS_NM or 75 nautical miles).")
     args = parser.parse_args()
 
     if not (-90 <= args.lat <= 90 and -180 <= args.lon <= 180):

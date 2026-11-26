@@ -1,0 +1,9 @@
+services:
+  - type: web
+    name: flight-matrix-api
+    runtime: python
+    plan: free
+    region: ohio
+    buildCommand: python -m compileall -q api
+    startCommand: python -u api/server.py --host 0.0.0.0 --live
+    healthCheckPath: /healthz
