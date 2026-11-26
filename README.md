@@ -10,7 +10,7 @@ A Wi-Fi flight display for a Waveshare ESP32-S3 RGB Matrix driver and two 64×64
 | File | What to read first |
 | --- | --- |
 | [`api/server.py`](api/server.py) | `do_GET()` answers requests for the current flight or an icon. |
-| [`api/flights.py`](api/flights.py) | `flight_card()` defines the fields the board will read. `fetch_current()` fills them from the live feed. |
+| [`api/flights.py`](api/flights.py) | `flight_card()` defines the fields the board will read. `fetch_cards()` builds the rotation from the live feed. |
 | [`assets/airlines.json`](assets/airlines.json) | Each airline has a color palette and 24 rows of 24 characters. Every character represents one LED. |
 | [`api/airlines.py`](api/airlines.py) | `icon_pixels()` applies the palette, then `rgb565()` packs each pixel into two bytes for the board. |
 | [`firmware/flight_matrix/flight_matrix.ino`](firmware/flight_matrix/flight_matrix.ino) | `fetchFlight()` reads JSON, `updateCurrentFlight()` fetches a changed icon, and `drawFlightCard()` lays out the text and bitmap. |
@@ -37,7 +37,7 @@ To use nearby live aircraft, stop the sample server and run the following comman
 python3 api/server.py --live --lat 41.9786 --lon -87.9048 --radius-nm 75
 ```
 
-In live mode, a background thread fetches an ADS-B snapshot and sorts airborne aircraft from the supported airlines by distance. The three-letter callsign prefix identifies the airline. For example, `UAL123` selects United’s globe. ADS-B gives us the callsign and position. A separate adsbdb callsign lookup supplies the airport names and codes. Since a callsign can be reused, the server checks whether the position is geographically consistent with that route. It tries up to three nearby aircraft for a complete route, then falls back to the closest aircraft with blank route fields if none pass. [adsb.lol API](https://www.adsb.lol/docs/open-data/api) · [adsbdb callsign lookup](https://www.adsbdb.com/)
+In live mode, a background thread fetches an ADS-B snapshot and ranks airborne aircraft from the supported airlines by distance from the configured center. The server cycles through up to ten distinct nearby flights, showing each for 30 seconds. The three-letter callsign prefix identifies the airline. For example, `UAL123` selects United’s globe. A separate adsbdb callsign lookup supplies airport names and codes when the position is geographically consistent with the route. Cards with an unavailable or inconsistent route show the airline and callsign with blank route fields. [adsb.lol API](https://www.adsb.lol/docs/open-data/api) · [adsbdb callsign lookup](https://www.adsbdb.com/)
 
 The server reuses one snapshot for five minutes, regardless of how often the board polls. That’s up to 288 position requests per day from one server, within adsb.lol’s documented 500-per-day anonymous limit per IP. If you have a key, export `ADSB_LOL_API_KEY` before starting Python. [adsb.lol quota and data license](https://www.adsb.lol/docs/open-data/api)
 

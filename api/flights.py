@@ -1,9 +1,13 @@
 import json
 import math
 import re
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from http.client import HTTPException
+from threading import Lock
+from time import monotonic
 from unicodedata import normalize
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
@@ -14,9 +18,11 @@ from airlines import AIRLINES, FALLBACK_ICON
 ADSB_URL = "https://api.adsb.lol/v2/point"
 ROUTE_URL = "https://api.adsbdb.com/v0/callsign"
 REFRESH_SECONDS = 300
+ROTATION_SECONDS = 30
+FLIGHTS_PER_SNAPSHOT = REFRESH_SECONDS // ROTATION_SECONDS
+ROUTE_LOOKUP_WORKERS = 3
 FIRST_RETRY_SECONDS = 30
 MAX_POSITION_AGE_SECONDS = 30
-ROUTE_LOOKUP_LIMIT = 3
 FEED_SOURCE = "adsb.lol"
 UPSTREAM_ERRORS = (OSError, HTTPException, ValueError)
 
@@ -148,6 +154,22 @@ def lookup_route(callsign, position):
     )
 
 
+def build_live_card(candidate, snapshot_ms):
+    plane, callsign, distance = candidate
+    speed = plane.get("gs")
+    observed_at = None
+    if is_number(snapshot_ms):
+        position_time = snapshot_ms / 1000 - plane["seen_pos"]
+        observed_at = datetime.fromtimestamp(position_time, timezone.utc).isoformat(timespec="seconds")
+
+    route = lookup_route(callsign, (plane["lat"], plane["lon"]))
+    return flight_card(
+        callsign, plane.get("t") or None, plane["alt_baro"], round(speed) if is_number(speed) else None,
+        source=FEED_SOURCE, observed_at=observed_at, distance_nm=round(distance, 1), route=route,
+        route_source="adsbdb" if route else None,
+    )
+
+
 def retry_delay(error):
     value = error.headers.get("Retry-After", "")
     if value.isdecimal():
@@ -164,7 +186,31 @@ class LiveFlights:
         self.center = center
         self.radius_nm = radius_nm
         self.headers = {"x-api-key": api_key} if api_key else {}
-        self.card = {"status": "warming_up", "source": FEED_SOURCE}
+        self._lock = Lock()
+        self._cards = deque()
+        self._card = {"status": "warming_up", "source": FEED_SOURCE}
+        self._rotate_at = 0
+
+    @property
+    def card(self):
+        # Concurrent clients share a rotation; polling faster cannot advance it.
+        with self._lock:
+            now = monotonic()
+            if self._cards and now >= self._rotate_at:
+                if len(self._cards) > 1 and self._cards[0]["callsign"] == self._card.get("callsign"):
+                    # A refreshed snapshot can start with the currently displayed flight.
+                    self._cards.rotate(-1)
+                self._card = self._cards[0]
+                self._cards.rotate(-1)
+                self._rotate_at = now + ROTATION_SECONDS
+            return self._card
+
+    def _publish(self, cards, empty_status="no_flight"):
+        with self._lock:
+            self._cards = deque(cards)
+            if not self._cards:
+                self._card = {"status": empty_status, "source": FEED_SOURCE}
+                self._rotate_at = 0
 
     def run(self, stop):
         # One shared upstream refresh serves every poll from every display.
@@ -172,10 +218,10 @@ class LiveFlights:
         while not stop.is_set():
             delay = REFRESH_SECONDS
             try:
-                self.card = self.fetch_current()
+                self._publish(self.fetch_cards())
                 retry_seconds = FIRST_RETRY_SECONDS
             except UPSTREAM_ERRORS as error:
-                self.card = {"status": "feed_unavailable", "source": FEED_SOURCE}
+                self._publish((), "feed_unavailable")
                 print(f"ADS-B refresh failed: {error}", flush=True)
                 if isinstance(error, HTTPError) and error.code == 429:
                     delay = retry_delay(error)
@@ -185,37 +231,21 @@ class LiveFlights:
                     retry_seconds = min(retry_seconds * 2, REFRESH_SECONDS)
             stop.wait(delay)
 
-    def fetch_current(self):
+    def fetch_cards(self):
         lat, lon = self.center
         payload = fetch_json(f"{ADSB_URL}/{lat}/{lon}/{self.radius_nm}", self.headers)
         aircraft = payload.get("ac") if isinstance(payload, dict) else None
         if not isinstance(aircraft, list):
             raise ValueError("ADS-B response is missing its aircraft list")
 
-        candidates = nearby_airliners(aircraft, self.center, self.radius_nm)
-        if not candidates:
-            return {"status": "no_flight", "source": FEED_SOURCE}
-
-        # Prefer a complete card among the closest candidates and cap route requests.
-        selected = candidates[0]
-        route = None
-        for candidate in candidates[:ROUTE_LOOKUP_LIMIT]:
-            plane, callsign, _distance = candidate
-            route = lookup_route(callsign, (plane["lat"], plane["lon"]))
-            if route:
-                selected = candidate
+        unique = {}
+        for candidate in nearby_airliners(aircraft, self.center, self.radius_nm):
+            unique.setdefault(candidate[1], candidate)
+            if len(unique) == FLIGHTS_PER_SNAPSHOT:
                 break
+        if not unique:
+            return []
 
-        plane, callsign, distance = selected
-        speed = plane.get("gs")
         snapshot_ms = payload.get("now")
-        observed_at = None
-        if is_number(snapshot_ms):
-            position_time = snapshot_ms / 1000 - plane["seen_pos"]
-            observed_at = datetime.fromtimestamp(position_time, timezone.utc).isoformat(timespec="seconds")
-
-        return flight_card(
-            callsign, plane.get("t") or None, plane["alt_baro"], round(speed) if is_number(speed) else None,
-            source=FEED_SOURCE, observed_at=observed_at, distance_nm=round(distance, 1), route=route,
-            route_source="adsbdb" if route else None,
-        )
+        with ThreadPoolExecutor(max_workers=ROUTE_LOOKUP_WORKERS) as pool:
+            return list(pool.map(lambda candidate: build_live_card(candidate, snapshot_ms), unique.values()))

@@ -62,6 +62,8 @@ python3 api/server.py --host 0.0.0.0 --live
 
 The default is Chicago O'Hare within 75 nautical miles. Override it with `--lat`, `--lon`, and `--radius-nm` if needed. The ESP32 uses the same URL and picks up the next response automatically. You can move the server to the [Windows desktop](../README.md#run-the-live-api-on-the-windows-desktop) or [Render](deployment.md) by updating `flightApiUrl` in `secrets.h` and uploading again.
 
+For everyday use, move the controller's USB cable from the Mac to a 5 V USB wall charger and keep the cable connected to the controller port labeled **USB**. Keep each panel on its own 5 V adapter. The ESP32 fetches cards over Wi-Fi, so keep the local API host awake and on the same network.
+
 | Symptom | Check |
 | --- | --- |
 | No new Arduino port | Use a known USB data cable, connect directly, and use **BOOT** + **RST**. |
