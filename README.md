@@ -1,6 +1,9 @@
 # Flight Matrix
 
-A Wi-Fi flight display for a Waveshare ESP32-S3 RGB Matrix driver and two 64×64 P2.5 HUB75 panels. The panels will form a 128×64 display. The ESP32 will poll a small API for the flight to display.
+A Wi-Fi flight display for a Waveshare ESP32-S3 RGB Matrix driver and two 64×64 P2.5 HUB75 panels. The two panels form a 128×64 display. The ESP32 polls a Python API for flight data and airline artwork.
+
+- [Assemble, flash and test the display](docs/assembly.md)
+- [Deploy the live API from GitHub with Render Free](docs/deployment.md)
 
 ## Where to start
 
@@ -20,7 +23,7 @@ From the repo root, start the sample server with Python 3. It uses the standard 
 python3 api/server.py
 ```
 
-In another terminal, fetch the sample flight.
+In another terminal, fetch the sample flight. For the ESP32 to reach your computer, add `--host 0.0.0.0` when starting the server and use your computer's LAN IP in `secrets.h`.
 
 ```sh
 curl --fail --silent --show-error http://127.0.0.1:8000/api/current-flight
@@ -49,6 +52,8 @@ The server reuses one snapshot for five minutes, regardless of how often the boa
 | `altitude_ft`, `groundspeed_kt`, `distance_nm` | Altitude in feet, speed in knots, distance from the configured point in nautical miles. Unavailable measurements are `null`. |
 | `icon_url`, `icon_preview_url` | Paths relative to the same server for the matrix bitmap and the browser preview. |
 
+`GET /healthz` checks the HTTP process independently of the upstream flight feed.
+
 Live mode also returns `200` with `status: "no_flight"` when there’s no matching aircraft, or `503` with `status: "warming_up"` or `"feed_unavailable"` while the feed loads or on an upstream error. These responses carry `status` and `source`.
 
 ### See the icons
@@ -57,26 +62,7 @@ With the server running, open [the American icon](http://127.0.0.1:8000/api/airl
 
 The `.rgb565` version of each icon has 576 pixels in row order, starting at the top left. Each pixel uses 5 red bits, 6 green bits, and 5 blue bits, with the high byte first. The board receives exactly 1,152 bytes. A `.` in the source art becomes transparent in PNG and black in RGB565. Try changing one character in the United icon, restarting the server, and opening `UAL.png` again to see which pixel changed.
 
-## Upload the ESP32 sketch and check the display
-
-1. Open `/api/current-flight` from your development computer using the server's LAN address. For a Windows server, use the URL printed by its installer. For a mock server on your Mac, run `python3 api/server.py --host 0.0.0.0` and use your Mac's LAN address.
-2. If you haven’t already created `firmware/flight_matrix/secrets.h`, copy `secrets.example.h` to `secrets.h`. Set the 2.4 GHz Wi-Fi credentials and paste the tested server URL into `flightApiUrl`. Git ignores `secrets.h`.
-3. In Arduino IDE Preferences, add `https://espressif.github.io/arduino-esp32/package_esp32_index.json` under **Additional Boards Manager URLs** if the ESP32 package is missing. In Boards Manager, install **esp32 by Espressif Systems 3.3.7**, then select **ESP32S3 Dev Module**. [Espressif Arduino installation](https://docs.espressif.com/projects/arduino-esp32/en/latest/installing.html)
-4. In Library Manager, install **ArduinoJson** (7.4.3), **ESP32 HUB75 LED MATRIX PANEL DMA Display** (3.1.0), and **Adafruit GFX Library** (2.0.0). Accept the library dependencies when prompted. [HUB75 library installation](https://github.com/mrcodetastic/ESP32-HUB75-MatrixPanel-DMA/tree/3.1.0#1-library-installation)
-5. Open `firmware/flight_matrix/flight_matrix.ino` and set `panelCount` to `1` for the first panel. Connect just the controller to the computer with a USB data cable, select its port, and use the settings below. Upload and open Serial Monitor at **115200 baud**. Look for `Wi-Fi connected. ESP32 IP:`, then a flight JSON response. `Drew flight card:` confirms that the sketch received an icon and drew the card into the display buffer. If the port is missing, hold **BOOT** while tapping **RST**, release **BOOT**, and select the port that appears. [Waveshare Arduino setup](https://docs.waveshare.com/ESP32-S3-RGB-Matrix/Arduino) · [USB CDC flashing](https://docs.espressif.com/projects/arduino-esp32/en/latest/tutorials/cdc_dfu_flash.html#usb-cdc)
-6. Disconnect USB and panel power before wiring. Run the ribbon from the controller's HUB75 connector to the first panel's **IN**, and power the panel at its dedicated connector using a regulated **5 V supply** rated for that panel. Check the connector orientation and power polarity, then power up. For two panels, run panel 1 **OUT** to panel 2 **IN**, power each panel, and re-upload with `panelCount = 2`. [Waveshare wiring guide](https://docs.waveshare.com/ESP32-S3-RGB-Matrix/WLED#2-safety-precautions) · [64×64 panel specifications](https://docs.waveshare.com/RGB-Matrix-Px-64x64#specifications)
-
-| Arduino Tools setting | Value |
-| --- | --- |
-| Board | ESP32S3 Dev Module |
-| USB Mode | Hardware CDC and JTAG |
-| USB CDC On Boot | Enabled |
-| Upload Mode | UART0 / Hardware CDC |
-| Flash Size | 32MB (256Mb) |
-| Partition Scheme | 32M Flash (4.8MB APP/22MB FATFS) |
-| PSRAM | OPI PSRAM |
-
-### Follow the bytes
+## What the ESP32 does with the response
 
 1. `fetchFlight()` parses the JSON into a `FlightCard`. `fetchIcon()` adds the card's `icon_url` path to the server address and reads exactly 1,152 bytes. A new flight on the same airline can reuse the bitmap already in memory.
 2. `drawIcon()` loops through 24 rows and 24 columns. At row 1, column 0, we’ve already passed 24 pixels, so the next color starts at byte `2 × 24 = 48`. Its two bytes are `pixels[48]` and `pixels[49]`.
