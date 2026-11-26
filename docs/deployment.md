@@ -25,4 +25,8 @@ In the Render service's **Environment** page, set `FLIGHT_LAT`, `FLIGHT_LON`, an
 
 If you have an adsb.lol key, set `ADSB_LOL_API_KEY` on the same page. Anonymous quota is shared per outbound IP, so a cloud service may hit provider limits sooner than a local server. The API refreshes once per five minutes under normal operation, independent of how often the display polls. Stop the local **live** server when the hosted one takes over to avoid duplicating the upstream requests. [adsb.lol API keys and quota](https://www.adsb.lol/docs/open-data/api)
 
+To enable matched routes, add `AIRLABS_API_KEY` in the service’s **Environment** settings. Choose a plan that returns the live identifiers and timestamps required by the [route matching checks](../README.md#live-routes).
+
+The Blueprint installs Pillow for the weather radar. The firmware uses `/api/flight-map` and `/api/radar` on the same HTTPS service as the cards and forecasts.
+
 To switch back, put the local `http://LAN_IP:8000/api/current-flight` URL in `secrets.h` and upload again.

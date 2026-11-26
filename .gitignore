@@ -2,3 +2,5 @@
 __pycache__/
 .venv/
 /firmware/flight_matrix/secrets.h
+/.swim/
+/log/

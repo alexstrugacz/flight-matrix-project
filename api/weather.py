@@ -31,9 +31,10 @@ MOCK_WEATHER = {
     "high_f": 51, "low_f": 37, "precip_chance_pct": 20,
     "observed_at": None, "forecast_date": None,
     "hourly": [
-        {"hour": hour, "temperature_f": temperature, "precip_chance_pct": chance}
-        for hour, temperature, chance in [(16, 48, 0), (17, 47, 5), (18, 45, 10),
-                                          (19, 44, 15), (20, 42, 20), (21, 41, 10)]
+        {"hour": hour, "temperature_f": temperature, "precip_chance_pct": chance,
+         "condition": CONDITIONS[code], "weather_code": code, "is_day": int(hour < 18), "wind_mph": wind}
+        for hour, temperature, chance, code, wind in [(16, 48, 0, 2, 9), (17, 47, 5, 3, 10), (18, 45, 55, 61, 13),
+                                                      (19, 41, 80, 63, 16), (20, 34, 65, 71, 15), (21, 31, 10, 0, 8)]
     ],
 }
 
@@ -45,6 +46,11 @@ def rounded(value):
 def first_daily_value(daily, field):
     values = daily.get(field)
     return values[0] if isinstance(values, list) and values else None
+
+
+def hourly_value(hourly, field, index):
+    values = hourly.get(field)
+    return rounded(values[index]) if isinstance(values, list) and index < len(values) else None
 
 
 def upcoming_hours(hourly, observed_at):
@@ -62,7 +68,7 @@ def upcoming_hours(hourly, observed_at):
         return []
 
     points = []
-    for timestamp, temperature, chance in zip(times, temperatures, chances):
+    for index, (timestamp, temperature, chance) in enumerate(zip(times, temperatures, chances)):
         if not isinstance(timestamp, str) or not is_number(temperature):
             continue
         try:
@@ -71,8 +77,12 @@ def upcoming_hours(hourly, observed_at):
                 continue
         except (ValueError, TypeError):
             continue
-        points.append({"time": timestamp, "hour": time.hour, "temperature_f": round(temperature),
-                       "precip_chance_pct": rounded(chance)})
+        code = hourly_value(hourly, "weather_code", index)
+        points.append({
+            "time": timestamp, "hour": time.hour, "temperature_f": round(temperature),
+            "precip_chance_pct": rounded(chance), "weather_code": code, "condition": CONDITIONS.get(code),
+            "is_day": hourly_value(hourly, "is_day", index), "wind_mph": hourly_value(hourly, "wind_speed_10m", index),
+        })
         if len(points) == FORECAST_HOURS:
             break
     return points
@@ -117,7 +127,7 @@ class LiveWeather:
             "longitude": f"{lon:.2f}",
             "current": "temperature_2m,relative_humidity_2m,apparent_temperature,weather_code,wind_speed_10m,is_day",
             "daily": "temperature_2m_max,temperature_2m_min,precipitation_probability_max",
-            "hourly": "temperature_2m,precipitation_probability",
+            "hourly": "temperature_2m,precipitation_probability,weather_code,is_day,wind_speed_10m",
             "temperature_unit": "fahrenheit",
             "wind_speed_unit": "mph",
             "timezone": "auto",

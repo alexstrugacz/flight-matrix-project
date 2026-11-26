@@ -10,14 +10,14 @@ A Wi-Fi flight display for a Waveshare ESP32-S3 RGB Matrix driver and two 64×64
 | File | What to read first |
 | --- | --- |
 | [`api/server.py`](api/server.py) | `do_GET()` answers requests for the current flight or an icon. |
-| [`api/flights.py`](api/flights.py) | `flight_card()` defines the fields the board will read. `fetch_cards()` builds the rotation from the live feed. |
+| [`api/flights.py`](api/flights.py) | `flight_card()` defines the fields the board will read. `fetch_snapshot()` builds the rotation and map from one live feed. |
 | [`assets/airlines.json`](assets/airlines.json) | Each airline has a color palette and 24 rows of 24 characters. Every character represents one LED. |
 | [`api/airlines.py`](api/airlines.py) | `icon_pixels()` applies the palette, then `rgb565()` packs each pixel into two bytes for the board. |
 | [`firmware/flight_matrix/flight_matrix.ino`](firmware/flight_matrix/flight_matrix.ino) | `fetchFlight()` reads JSON, `updateCurrentFlight()` fetches a changed icon, and `drawFlightCard()` lays out the text and bitmap. |
 
 ## Run the API
 
-From the repo root, start the sample server with Python 3. It uses the standard library and runs offline.
+From the repo root, start the sample server with Python 3. It runs offline.
 
 ```sh
 python3 api/server.py
@@ -37,9 +37,21 @@ To use nearby live aircraft, stop the sample server and run the following comman
 python3 api/server.py --live --lat 41.9786 --lon -87.9048 --radius-nm 75
 ```
 
-In live mode, a background thread fetches an ADS-B snapshot and ranks airborne aircraft from the supported airlines by distance from the configured center. The server cycles through up to ten distinct nearby flights, showing each for 30 seconds. The three-letter callsign prefix identifies the airline. For example, `UAL123` selects United’s globe. Live cards show callsign, aircraft type, altitude, groundspeed, and distance using ADS-B position data. The sample card includes an example origin and destination. [adsb.lol API](https://www.adsb.lol/docs/open-data/api)
+Install the weather radar image decoder with `python3 -m pip install -r requirements.txt`. The flight and forecast screens also run without it.
+
+In live mode, a background thread fetches an ADS-B snapshot and ranks airborne aircraft from the supported airlines by distance from the configured center. The server cycles through up to ten distinct nearby flights, showing each for 30 seconds. The three-letter callsign prefix identifies the airline. For example, `UAL123` selects United’s globe. Live cards show callsign, aircraft type, altitude, groundspeed, and distance using ADS-B position data. [adsb.lol API](https://www.adsb.lol/docs/open-data/api)
 
 The server reuses one snapshot for five minutes, regardless of how often the board polls. That’s up to 288 position requests per day from one server, within adsb.lol’s documented 500-per-day anonymous limit per IP. If you have a key, export `ADSB_LOL_API_KEY` before starting Python. [adsb.lol quota and data license](https://www.adsb.lol/docs/open-data/api)
+
+### Live routes
+
+For a personal U.S. display, the Mac API can use a free **TFMS R14 Flight Data** subscription. Start the live API with `--swim-config .swim/connection.json`. Keep the connection settings, the FAA JumpStart JAR saved as `solace-jms.jar`, and the current IndustryLADD list in the ignored `.swim/` directory. The local list format is a JSON object with the publication date as `published` and the blocked registrations, callsigns, and transponder addresses as an array named `identifiers`. [FAA access](https://www.faa.gov/air_traffic/technology/swim/products/get_connected) · [Service agreement](https://support.swim.faa.gov/hc/en-us/article_attachments/29623502764692)
+
+SWIM routes are enabled once the current list is available. The API checks the aircraft identifiers against that list and shows the airports only when a unique, fresh TFMS track agrees with the live ADS-B callsign, location, and time. Use this feed with the local, non-operational display.
+
+Set `AIRLABS_API_KEY` in the server environment and restart the API to show origin and destination on matched flights. Use a plan that returns the aircraft’s ICAO24 address, ICAO callsign, airborne status, position timestamp, and both airports. AirLabs’ documentation does not list all of those fields in its free plan. [AirLabs live flight fields](https://airlabs.co/docs/flights)
+
+The server requests one regional AirLabs snapshot per ADS-B refresh, up to 288 per day for a continuously running server. It accepts a route when the live callsign, transponder address, position, and time agree across the two feeds and both airport codes are present. Flights with missing or conflicting routes still appear in the rotation. The existing ESP32 firmware reads the airport codes without a firmware update.
 
 ### Flight response
 
@@ -47,7 +59,7 @@ The server reuses one snapshot for five minutes, regardless of how often the boa
 | --- | --- |
 | `status`, `source`, `observed_at` | `flight` for a selected aircraft, plus `mock` or `adsb.lol` and the UTC position time if available. |
 | `callsign`, `airline_icao`, `airline_name`, `aircraft_type` | For the sample, `UAL123`, `UAL`, `United`, `B738`. |
-| `origin`, `destination`, `origin_name`, `destination_name`, `route_source` | Route fields used by the sample card. Live ADS-B cards leave them blank. |
+| `origin`, `destination`, `origin_name`, `destination_name`, `route_source` | The sample card has example airport codes and names. A matched live card has airport codes and `route_source: "airlabs"`. |
 | `origin_display_name`, `destination_display_name` | Short ASCII airport labels for the LEDs. The server abbreviates `International` and can use the airport's city when the full name is too wide. |
 | `altitude_ft`, `groundspeed_kt`, `distance_nm` | Altitude in feet, speed in knots, distance from the configured point in nautical miles. Unavailable measurements are `null`. |
 | `icon_url`, `icon_preview_url` | Paths relative to the same server for the matrix bitmap and the browser preview. |
@@ -56,9 +68,17 @@ The server reuses one snapshot for five minutes, regardless of how often the boa
 
 Live mode also returns `200` with `status: "no_flight"` when the snapshot yields no matching aircraft, or `503` with `status: "warming_up"` or `"feed_unavailable"` while the feed loads or on an upstream error. These responses carry `status` and `source`.
 
+### Flight map
+
+The flight page shows the card for 20 seconds and the map for 10 seconds. The house marks the configured center, rounded to two decimal places. The map points north and plots aircraft at their last observed ADS-B positions, with the current callsign highlighted. `GET /api/flight-map` uses the same five-minute snapshot as the card and returns offsets from the center and the snapshot age.
+
 ### Weather mode
 
-While the display is running, tap **BOOT** once to show the weather, and tap it again to return to flights. Weather alternates every ten seconds between current conditions and the next six hours. The current page shows the temperature, feels-like temperature, humidity, and wind, plus today's high, low, and peak hourly precipitation probability. The forecast page shows local hours, a temperature trend, and hourly precipitation chances. The weather uses the same configured area, rounded to two decimal places for the weather request. `GET /api/weather` returns the conditions and hourly forecast, with sample data when the server runs without `--live`. Weather data by [Open-Meteo](https://open-meteo.com/).
+While the display is running, tap **BOOT** to switch between flights and weather. Weather cycles through current conditions, a temperature trend for the next six hours, **HOUR BY HOUR**, and **RADAR** when imagery is available. The hourly playback shows each hour for two seconds with its own animated icon, temperature, wind, and precipitation chance. The moving marker shows the selected hour, and taller blue bars mean a greater chance of precipitation.
+
+The weather uses the same configured area, rounded to two decimal places for the weather request. `GET /api/weather` provides the same hourly weather data on the local and hosted APIs. Run the server without `--live` to try a sample that changes from clouds to rain, snow, and a clear night. [Open-Meteo hourly forecast](https://open-meteo.com/en/docs)
+
+Weather radar loops up to four recent NEXRAD observations around the house marker. The figures in the corner are observation ages in minutes. The sweep is animated, and the colored echoes come from radar observations. Imagery covers the continental United States. `GET /api/radar` serves RGB565 frames from the same local or hosted API. [Iowa Environmental Mesonet NEXRAD service](https://mesonet.agron.iastate.edu/ogc/)
 
 ### See the icons
 

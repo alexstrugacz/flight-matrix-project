@@ -31,7 +31,7 @@ if ($LASTEXITCODE -ne 0) {
     throw 'Choose the full path to a machine-wide Python 3.10 or newer interpreter.'
 }
 
-$runtimeFiles = @('api/server.py', 'api/flights.py', 'api/weather.py', 'api/upstream.py', 'api/airlines.py', 'assets/airlines.json')
+$runtimeFiles = @('api/server.py', 'api/flights.py', 'api/swim.py', 'api/weather.py', 'api/radar.py', 'api/upstream.py', 'api/airlines.py', 'assets/airlines.json', 'requirements.txt')
 foreach ($file in $runtimeFiles) {
     if (-not (Test-Path -LiteralPath (Join-Path $source $file) -PathType Leaf)) {
         throw "Missing $file. Extract the complete Flight Matrix bundle before running setup."
@@ -47,6 +47,11 @@ if ($existingTask.State -eq 'Running') {
 New-Item -ItemType Directory -Force -Path (Join-Path $install 'api'), (Join-Path $install 'assets') | Out-Null
 foreach ($file in $runtimeFiles) {
     Copy-Item -LiteralPath (Join-Path $source $file) -Destination (Join-Path $install $file) -Force
+}
+
+& $python -m pip --disable-pip-version-check install --upgrade --target (Join-Path $install 'api') -r (Join-Path $install 'requirements.txt')
+if ($LASTEXITCODE -ne 0) {
+    Write-Warning 'Could not install Pillow. Flight tracking and forecasts still work independently of weather radar.'
 }
 
 $serverScript = Join-Path $install 'api/server.py'

@@ -1,6 +1,5 @@
 #include <ArduinoJson.h>
 #include <ESP32-HUB75-MatrixPanel-I2S-DMA.h>
-#include <Fonts/TomThumb.h>
 #include <HTTPClient.h>
 #include <NetworkClient.h>
 #include <NetworkClientSecure.h>
@@ -9,12 +8,16 @@
 #include <time.h>
 
 #include "animations.h"
+#include "radar_display.h"
 #include "secrets.h"
 
 constexpr unsigned long localPollIntervalMs = 5000;
 constexpr unsigned long cloudPollIntervalMs = 30000;
 constexpr unsigned long weatherPollIntervalMs = 60000;
 constexpr unsigned long weatherPageIntervalMs = 10000;
+constexpr unsigned long forecastHourIntervalMs = 2000;
+constexpr unsigned long flightDetailMs = 20000;
+constexpr unsigned long flightMapMs = 10000;
 constexpr unsigned long wifiRetryIntervalMs = 15000;
 constexpr unsigned long animationIntervalMs = 80;
 constexpr unsigned long buttonDebounceMs = 35;
@@ -77,11 +80,37 @@ uint8_t displayedIcon[iconByteCount];
 String displayedWeatherJson;
 GFXcanvas16 planeFrame(32, 9);
 GFXcanvas16 weatherFrame(20, 20);
+GFXcanvas16 radarFrame(displayWidth, radar_display::mapHeight);
+constexpr int maxFlightMapTargets = panelCount == 1 ? 4 : 8;
+radar_display::Target flightTargets[maxFlightMapTargets];
+String radarPayload;
+unsigned long radarFetchedMs = 0;
+unsigned long flightPageChangedMs = 0;
+int flightTargetCount = 0;
+int displayedRadarFrame = -1;
+bool showingFlightMap = false;
+constexpr int forecastIconSize = 30;
+uint16_t forecastIconPixels[forecastIconSize * forecastIconSize];
+constexpr int forecastColumns = panelCount == 1 ? 3 : 6;
+
+enum class WeatherPage { Now, Trend, Playback, Radar };
+struct ForecastHour {
+  int time;
+  int temperature;
+  int chance;
+  int wind;
+  String condition;
+  animation::WeatherScene scene;
+  bool daylight;
+};
+ForecastHour forecast[forecastColumns];
+int forecastCount = 0;
+int forecastHourIndex = 0;
+bool forecastHasScenes = false;
 animation::WeatherScene weatherScene = animation::WeatherScene::Cloudy;
 bool weatherDaylight = true;
 bool weatherMode = false;
-bool showingForecast = false;
-bool forecastAvailable = false;
+WeatherPage weatherPage = WeatherPage::Now;
 bool pollNow = true;
 bool buttonReading = false;
 bool buttonPressed = false;
@@ -297,10 +326,13 @@ void drawFlightCard(const FlightCard& card) {
   details += card.callsign;
   drawLabel(details, textX, 34, muted, 1);
 
+  matrix.drawFastHLine(8, 42, displayWidth - 16, matrix.color565(40, 68, 84));
   if (!card.originName.isEmpty() || !card.destinationName.isEmpty()) {
-    matrix.drawFastHLine(8, 42, displayWidth - 16, matrix.color565(40, 68, 84));
     drawLabel(card.originName, 8, 46, muted, 1);
     drawLabel(card.destinationName, 8, 55, muted, 1);
+  } else {
+    drawLabel("ALT " + card.altitude + "  " + card.speed, 8, 46, muted, 1);
+    drawLabel("DIST " + card.distance, 8, 55, muted, 1);
   }
 }
 
@@ -319,6 +351,9 @@ void updateCurrentFlight() {
   }
   drawFlightCard(next);
   displayedCard = next;
+  if (!cardDisplayed) {
+    flightPageChangedMs = millis();
+  }
   cardDisplayed = true;
   Serial.printf("Drew flight card: %s\n", next.callsign.isEmpty() ? "no flight" : next.callsign.c_str());
 }
@@ -344,34 +379,36 @@ void drawCompactWeatherText(const String& text, int x, int baseline, uint16_t co
   matrix.setFont(nullptr);
 }
 
-bool drawWeatherAhead(JsonArrayConst hourly) {
-  constexpr int columns = panelCount == 1 ? 3 : 6;
-  constexpr int columnWidth = displayWidth / columns;
-  struct Hour {
-    int time;
-    int temperature;
-    int chance;
-  } hours[columns];
-  int count = 0;
+String formatForecastHour(int hour) {
+  return String(hour % 12 == 0 ? 12 : hour % 12) + (hour < 12 ? "A" : "P");
+}
+
+void readForecast(JsonArrayConst hourly) {
+  forecastCount = 0;
+  forecastHasScenes = false;
   for (JsonObjectConst point : hourly) {
     const int hour = point["hour"] | -1;
     if (hour < 0 || hour > 23 || !point["temperature_f"].is<int>()) {
       continue;
     }
-    hours[count++] = {hour, point["temperature_f"].as<int>(), point["precip_chance_pct"] | -1};
-    if (count == columns) {
+    const String condition = point["condition"] | "";
+    const auto scene = animation::weatherScene(point["weather_code"] | -1, condition);
+    forecastHasScenes = forecastHasScenes || !condition.isEmpty();
+    forecast[forecastCount++] = {hour, point["temperature_f"].as<int>(), point["precip_chance_pct"] | -1,
+                                point["wind_mph"] | -1, condition, scene, (point["is_day"] | 1) == 1};
+    if (forecastCount == forecastColumns) {
       break;
     }
   }
-  if (count == 0) {
-    return false;
-  }
+}
 
-  int low = hours[0].temperature;
+void drawWeatherAhead() {
+  constexpr int columnWidth = displayWidth / forecastColumns;
+  int low = forecast[0].temperature;
   int high = low;
-  for (int i = 1; i < count; ++i) {
-    low = min(low, hours[i].temperature);
-    high = max(high, hours[i].temperature);
+  for (int i = 1; i < forecastCount; ++i) {
+    low = min(low, forecast[i].temperature);
+    high = max(high, forecast[i].temperature);
   }
 
   const uint16_t blue = matrix.color565(145, 214, 255);
@@ -379,7 +416,7 @@ bool drawWeatherAhead(JsonArrayConst hourly) {
   const uint16_t muted = matrix.color565(167, 184, 195);
   const uint16_t divider = matrix.color565(40, 68, 84);
   matrix.clearScreen();
-  drawLabel(count == columns ? "NEXT " + String(count) + "H" : String("AHEAD"), 4, 2, blue, 1);
+  drawLabel(forecastCount == forecastColumns ? "NEXT " + String(forecastCount) + "H" : String("AHEAD"), 4, 2, blue, 1);
   if (panelCount == 2) {
     drawLabel("TEMP F/PREC%", 54, 2, muted, 1);
   }
@@ -387,13 +424,12 @@ bool drawWeatherAhead(JsonArrayConst hourly) {
   matrix.drawFastHLine(2, 48, displayWidth - 4, divider);
 
   int previousY = 0;
-  for (int i = 0; i < count; ++i) {
-    const Hour& hour = hours[i];
+  for (int i = 0; i < forecastCount; ++i) {
+    const ForecastHour& hour = forecast[i];
     const int x = i * columnWidth + 2;
     const int center = x + columnWidth / 2 - 1;
     const int chartY = high == low ? 38 : 44 - (hour.temperature - low) * 12 / (high - low);
-    const String time = String(hour.time % 12 == 0 ? 12 : hour.time % 12) + (hour.time < 12 ? "A" : "P");
-    drawLabel(time, x, 14, muted, 1);
+    drawLabel(formatForecastHour(hour.time), x, 14, muted, 1);
     const String temperature = String(hour.temperature);
     if (temperature.length() > 3) {
       drawCompactWeatherText(temperature, x, 30, white);
@@ -409,7 +445,155 @@ bool drawWeatherAhead(JsonArrayConst hourly) {
     const String chance = hour.chance >= 0 && hour.chance <= 100 ? String(hour.chance) + "%" : String("--");
     drawCompactWeatherText(chance, x, 59, hour.chance >= 40 ? blue : muted);
   }
+}
+
+int playbackIndex(unsigned long now) {
+  const auto elapsedHours = (now - weatherPageChangedMs) / forecastHourIntervalMs;
+  return min(static_cast<unsigned long>(forecastCount - 1), elapsedHours);
+}
+
+void drawForecastPlayback(int index) {
+  forecastHourIndex = index;
+  const ForecastHour& hour = forecast[index];
+  const uint16_t white = matrix.color565(239, 244, 230);
+  const uint16_t muted = matrix.color565(167, 184, 195);
+  const uint16_t cyan = matrix.color565(109, 229, 247);
+  const uint16_t divider = matrix.color565(32, 57, 77);
+  const String time = formatForecastHour(hour.time);
+  const String temperature = String(hour.temperature) + "F";
+  const String chance = hour.chance >= 0 && hour.chance <= 100 ? String(hour.chance) + "%" : String("--");
+  const String wind = hour.wind >= 0 ? String(hour.wind) + "MPH" : String("--");
+  const bool wide = panelCount == 2;
+  matrix.clearScreen();
+  drawLabel(wide ? "HOUR BY HOUR" : "AHEAD", 4, 2, cyan, 1);
+  drawLabel(time, displayWidth - time.length() * 6 - 4, 2, white, 1);
+  matrix.drawFastHLine(4, 11, displayWidth - 8, divider);
+  drawLabel(temperature, wide ? 38 : 26, 15, white, wide && temperature.length() <= 3 ? 2 : 1);
+  drawCompactWeatherText("PREC " + chance, wide ? 84 : 26, wide ? 21 : 30, cyan);
+  if (wide) {
+    drawCompactWeatherText("WIND " + wind, 84, 31, muted);
+  }
+  drawCompactWeatherText(hour.condition.isEmpty() ? String("NO WEATHER CODE") : hour.condition,
+                         wide ? 38 : 4, wide ? 41 : 42, muted);
+
+  constexpr int columnWidth = displayWidth / forecastColumns;
+  for (int i = 0; i < forecastCount; ++i) {
+    const int x = i * columnWidth + 2;
+    const int probability = forecast[i].chance;
+    const uint16_t fill = probability >= 60 ? matrix.color565(55, 180, 255) : matrix.color565(47, 111, 167);
+    matrix.fillRect(x, 46, columnWidth - 3, 8, divider);
+    if (probability > 0 && probability <= 100) {
+      const int height = max(1, (probability * 6 + 50) / 100);
+      matrix.fillRect(x + 1, 53 - height, columnWidth - 5, height, fill);
+    }
+    if (i == index) {
+      matrix.drawRect(x, 46, columnWidth - 3, 8, cyan);
+    }
+    drawCompactWeatherText(formatForecastHour(forecast[i].time), x + 2, 62, i == index ? white : muted);
+  }
+}
+
+void drawForecastIcon(uint32_t tick) {
+  const ForecastHour& hour = forecast[forecastHourIndex];
+  if (!weatherFrame.getBuffer() || hour.condition.isEmpty()) {
+    return;
+  }
+  animation::drawWeather(weatherFrame, hour.scene, hour.daylight, tick);
+  if (panelCount == 1) {
+    matrix.drawRGBBitmap(3, 14, weatherFrame.getBuffer(), weatherFrame.width(), weatherFrame.height());
+    return;
+  }
+
+  const uint16_t* pixels = weatherFrame.getBuffer();
+  for (int y = 0; y < forecastIconSize; ++y) {
+    const int sourceRow = (y * weatherFrame.height() / forecastIconSize) * weatherFrame.width();
+    for (int x = 0; x < forecastIconSize; ++x) {
+      const int sourceX = x * weatherFrame.width() / forecastIconSize;
+      forecastIconPixels[y * forecastIconSize + x] = pixels[sourceRow + sourceX];
+    }
+  }
+  matrix.drawRGBBitmap(4, 13, forecastIconPixels, forecastIconSize, forecastIconSize);
+}
+
+void drawRadarHeader(const String& title, const String& age, const String& footer) {
+  matrix.fillRect(0, 0, displayWidth, 10, 0);
+  matrix.fillRect(0, 56, displayWidth, 8, 0);
+  drawLabel(title, 2, 1, radar_display::bright, 1);
+  drawLabel(age, displayWidth - age.length() * 6 - 2, 1, radar_display::pale, 1);
+  drawCompactWeatherText(footer, 2, 63, radar_display::pale);
+  drawCompactWeatherText("HOME", displayWidth - 18, 63, radar_display::amber);
+}
+
+bool loadFlightMap() {
+  StreamString body;
+  if (!fetchBody(serverUrl("/api/flight-map"), "application/json", maxJsonBytes, body)) {
+    return false;
+  }
+  JsonDocument snapshot;
+  if (deserializeJson(snapshot, body.c_str(), body.length())) {
+    return false;
+  }
+  const int age = snapshot["age_seconds"] | -1;
+  const int radius = snapshot["radius_nm"] | 0;
+  const JsonArrayConst aircraft = snapshot["aircraft"].as<JsonArrayConst>();
+  if (age < 0 || age > 420 || radius <= 0 || aircraft.isNull()) {
+    return false;
+  }
+  flightTargetCount = 0;
+  for (JsonObjectConst plane : aircraft) {
+    const String callsign = plane["callsign"] | "";
+    const int east = plane["east"] | 2000;
+    const int north = plane["north"] | 2000;
+    if (callsign.isEmpty() || callsign.length() > 8 || east < -1000 || east > 1000 || north < -1000 || north > 1000) {
+      continue;
+    }
+    flightTargets[flightTargetCount++] = {callsign, east, north, plane["heading"] | (plane["track"] | -1)};
+    if (flightTargetCount == maxFlightMapTargets) {
+      break;
+    }
+  }
+  matrix.clearScreen();
+  drawRadarHeader(displayWidth == 128 ? "AIR TRAFFIC" : "AIR", String(age / 60) + "M",
+                  "N UP  " + String(radius) + "NM");
+  Serial.printf("Flight page: map (%d aircraft)\n", flightTargetCount);
   return true;
+}
+
+bool loadWeatherRadar() {
+  StreamString body;
+  if (!fetchBody(serverUrl("/api/radar"), "application/octet-stream",
+                 radar_display::weatherHeaderBytes + radar_display::maxWeatherFrames * radar_display::weatherFrameBytes, body)) {
+    return false;
+  }
+  if (body.length() < radar_display::weatherHeaderBytes || memcmp(body.c_str(), "RDR1", 4) != 0) {
+    return false;
+  }
+  const auto* payload = reinterpret_cast<const uint8_t*>(body.c_str());
+  const int count = payload[4];
+  if (count < 1 || count > radar_display::maxWeatherFrames || payload[5] >= radar_display::weatherWidth ||
+      payload[6] >= radar_display::weatherHeight ||
+      body.length() != radar_display::weatherHeaderBytes + count * radar_display::weatherFrameBytes) {
+    return false;
+  }
+  radarPayload = std::move(body);
+  radarFetchedMs = millis();
+  displayedRadarFrame = -1;
+  matrix.clearScreen();
+  Serial.printf("Weather page: radar (%d observations)\n", count);
+  return true;
+}
+
+void drawWeatherRadar(unsigned long now, uint32_t tick) {
+  const auto* payload = reinterpret_cast<const uint8_t*>(radarPayload.c_str());
+  const int index = (now - weatherPageChangedMs) / radar_display::weatherFrameMs % payload[4];
+  const uint8_t* frame = payload + radar_display::weatherHeaderBytes + index * radar_display::weatherFrameBytes;
+  if (index != displayedRadarFrame) {
+    const int age = *frame + (now - radarFetchedMs) / 60000;
+    drawRadarHeader("RADAR", String(age) + "M", displayWidth == 128 ? "N UP  160MI  IEM NEXRAD" : "IEM NEXRAD");
+    displayedRadarFrame = index;
+  }
+  radar_display::drawWeather(radarFrame, frame + 1, payload[5], payload[6], tick);
+  matrix.drawRGBBitmap(0, 10, radarFrame.getBuffer(), radarFrame.width(), radarFrame.height());
 }
 
 bool drawWeatherCard(const String& body) {
@@ -421,15 +605,19 @@ bool drawWeatherCard(const String& body) {
     return false;
   }
 
-  const JsonArrayConst hourly = weather["hourly"].as<JsonArrayConst>();
-  forecastAvailable = hourly.size() > 0;
-  if (showingForecast) {
-    if (forecastAvailable && drawWeatherAhead(hourly)) {
-      return true;
-    }
-    showingForecast = false;
-    forecastAvailable = false;
+  readForecast(weather["hourly"].as<JsonArrayConst>());
+  if (weatherPage == WeatherPage::Radar) {
+    return true;
   }
+  if (weatherPage == WeatherPage::Trend && forecastCount > 0) {
+    drawWeatherAhead();
+    return true;
+  }
+  if (weatherPage == WeatherPage::Playback && forecastHasScenes) {
+    drawForecastPlayback(playbackIndex(millis()));
+    return true;
+  }
+  weatherPage = WeatherPage::Now;
 
   const uint16_t blue = matrix.color565(145, 214, 255);
   const uint16_t white = matrix.color565(239, 244, 230);
@@ -482,10 +670,10 @@ void updateWeather() {
     }
     return;
   }
-  const bool hadForecast = forecastAvailable;
+  const bool hadForecast = forecastCount > 0;
   if (displayedWeatherJson != body && drawWeatherCard(body)) {
     displayedWeatherJson = body;
-    if (!hadForecast && forecastAvailable) {
+    if (!hadForecast && forecastCount > 0) {
       weatherPageChangedMs = millis();
     }
     Serial.println("Drew weather card");
@@ -508,8 +696,10 @@ void checkModeButton(unsigned long now) {
   }
 
   weatherMode = !weatherMode;
-  showingForecast = false;
+  weatherPage = WeatherPage::Now;
+  showingFlightMap = false;
   weatherPageChangedMs = now;
+  flightPageChangedMs = now;
   pollNow = true;
   Serial.printf("Display mode: %s\n", weatherMode ? "weather" : "flights");
   if (!matrixReady) {
@@ -530,14 +720,55 @@ void checkModeButton(unsigned long now) {
 }
 
 void updateWeatherPage(unsigned long now) {
-  if (!matrixReady || !weatherMode || !forecastAvailable || now - weatherPageChangedMs < weatherPageIntervalMs) {
+  if (!matrixReady || !weatherMode) {
     return;
   }
-  showingForecast = !showingForecast;
-  weatherPageChangedMs = now;
-  if (drawWeatherCard(displayedWeatherJson)) {
-    Serial.printf("Weather page: %s\n", showingForecast ? "ahead" : "now");
+  const unsigned long duration = weatherPage == WeatherPage::Playback
+                                 ? forecastCount * forecastHourIntervalMs : weatherPageIntervalMs;
+  if (now - weatherPageChangedMs < duration) {
+    return;
   }
+  const char* pageName = "now";
+  if (weatherPage == WeatherPage::Now && forecastCount > 0) {
+    weatherPage = WeatherPage::Trend;
+    pageName = "ahead";
+  } else if (weatherPage == WeatherPage::Trend && forecastHasScenes) {
+    weatherPage = WeatherPage::Playback;
+    pageName = "hour by hour";
+  } else if (weatherPage != WeatherPage::Radar && radarFrame.getBuffer() &&
+             WiFi.status() == WL_CONNECTED && loadWeatherRadar()) {
+    weatherPage = WeatherPage::Radar;
+    weatherPageChangedMs = millis();
+    return;
+  } else {
+    weatherPage = WeatherPage::Now;
+  }
+  weatherPageChangedMs = now;
+  if (displayedWeatherJson.isEmpty()) {
+    matrix.clearScreen();
+    drawLabel("WEATHER", 4, 20, radar_display::bright, 1);
+    drawLabel("WAITING", 4, 31, radar_display::pale, 1);
+  } else if (drawWeatherCard(displayedWeatherJson)) {
+    Serial.printf("Weather page: %s\n", pageName);
+  }
+}
+
+void updateFlightPage(unsigned long now) {
+  if (!matrixReady || weatherMode || !cardDisplayed || !radarFrame.getBuffer()) {
+    return;
+  }
+  const auto duration = showingFlightMap ? flightMapMs : flightDetailMs;
+  if (now - flightPageChangedMs < duration) {
+    return;
+  }
+  if (showingFlightMap) {
+    showingFlightMap = false;
+    drawFlightCard(displayedCard);
+    pollNow = true;
+  } else if (WiFi.status() == WL_CONNECTED) {
+    showingFlightMap = loadFlightMap();
+  }
+  flightPageChangedMs = millis();
 }
 
 void updateAnimation(unsigned long now) {
@@ -547,11 +778,27 @@ void updateAnimation(unsigned long now) {
   lastAnimationMs = now;
   const uint32_t tick = now / animationIntervalMs;
   if (weatherMode) {
-    if (!showingForecast && !displayedWeatherJson.isEmpty() && weatherFrame.getBuffer()) {
+    if (weatherPage == WeatherPage::Radar) {
+      drawWeatherRadar(now, tick);
+    } else if (weatherPage == WeatherPage::Playback) {
+      const int index = playbackIndex(now);
+      if (index != forecastHourIndex) {
+        drawForecastPlayback(index);
+      }
+      drawForecastIcon(tick);
+      constexpr int columnWidth = displayWidth / forecastColumns;
+      const unsigned long progress = (now - weatherPageChangedMs) % forecastHourIntervalMs;
+      const int playhead = index * columnWidth + progress * (columnWidth - 3) / forecastHourIntervalMs;
+      matrix.drawFastHLine(2, 44, forecastCount * columnWidth - 2, matrix.color565(32, 57, 77));
+      matrix.drawFastHLine(playhead + 2, 44, 3, matrix.color565(109, 229, 247));
+    } else if (weatherPage == WeatherPage::Now && !displayedWeatherJson.isEmpty() && weatherFrame.getBuffer()) {
       animation::drawWeather(weatherFrame, weatherScene, weatherDaylight, tick);
       matrix.drawRGBBitmap(panelCount == 1 ? 44 : 54, panelCount == 1 ? 0 : 4,
                            weatherFrame.getBuffer(), weatherFrame.width(), weatherFrame.height());
     }
+  } else if (showingFlightMap) {
+    radar_display::drawTraffic(radarFrame, flightTargets, flightTargetCount, displayedCard.callsign, tick);
+    matrix.drawRGBBitmap(0, 10, radarFrame.getBuffer(), radarFrame.width(), radarFrame.height());
   } else if (cardDisplayed && !displayedCard.iconPath.isEmpty() && planeFrame.getBuffer()) {
     animation::drawPlane(planeFrame, tick);
     matrix.drawRGBBitmap(panelCount == 1 ? 32 : 2, panelCount == 1 ? 20 : 33,
@@ -579,7 +826,8 @@ void loop() {
   const unsigned long now = millis();
   checkModeButton(now);
   updateWeatherPage(now);
-  updateAnimation(now);
+  updateFlightPage(now);
+  updateAnimation(millis());
   if (WiFi.status() != WL_CONNECTED) {
     if (wifiWasConnected) {
       wifiWasConnected = false;
@@ -605,6 +853,9 @@ void loop() {
   }
   lastWifiAttemptMs = now;
   if (useHttps && time(nullptr) < earliestValidTime) {
+    return;
+  }
+  if (!weatherMode && showingFlightMap) {
     return;
   }
 
