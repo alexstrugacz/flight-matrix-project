@@ -1,6 +1,6 @@
 # Assemble and bring up Flight Matrix
 
-Use the Waveshare **ESP32-S3-RGB-Matrix** controller, two Waveshare **P2.5 64×64 HUB75** panels, two regulated **5 V / 5 A** adapters with matching screw-terminal barrel sockets, and a USB-C **data** cable. You also need the two 16-pin ribbons and panel power leads supplied with the panels, a small screwdriver and a multimeter. Each panel is 160 × 160 mm and calls for 5 V / 4 A through its VH4 power connector. The finished display is 320 × 160 mm before any frame. [Waveshare panel specifications](https://docs.waveshare.com/RGB-Matrix-Px-64x64#specifications) · [Controller ports and buttons](https://docs.waveshare.com/ESP32-S3-RGB-Matrix)
+Use the Waveshare **ESP32-S3-RGB-Matrix** controller, two Waveshare **P2.5 64×64 HUB75** panels, two regulated **5 V / 5 A** adapters with matching screw-terminal barrel sockets, and a USB-C **data** cable. You also need the panel power leads, one 16-pin ribbon to link the two panels, a small screwdriver and a multimeter. Each panel is 160 × 160 mm and calls for 5 V / 4 A through its VH4 power connector. The finished display is 320 × 160 mm before any frame. [Waveshare panel specifications](https://docs.waveshare.com/RGB-Matrix-Px-64x64#specifications) · [Controller ports and buttons](https://docs.waveshare.com/ESP32-S3-RGB-Matrix)
 
 ## 1. Start the local mock API
 
@@ -33,21 +33,21 @@ On the same Mac, open [the mock flight](http://127.0.0.1:8000/api/current-flight
 
 ## 3. Wire and test panel 1
 
-1. Unplug the controller USB and **both** panel adapters from power. Lay panel 1 LED-side down on a clean, soft surface. Find its HUB75 input, output and four-pin power socket on the back. Follow the PCB's `IN`/`OUT` markings or the data-direction arrows. On a keyed ribbon, line up the connector notch. The marked edge of the ribbon corresponds to pin 1, so check the PCB's pin-1 mark if a connector is unkeyed.
+1. Unplug the controller USB and **both** panel adapters from power. Lay panel 1 LED-side down on a clean, soft surface. Find its HUB75 input, output and four-pin power socket on the back. Follow the PCB's `IN`/`OUT` markings or the data-direction arrows.
 2. Check the adapter label for **5 V DC**. With the adapter's barrel plug inserted into the loose screw terminal and the panel disconnected, plug in the adapter and measure across the terminals. Put the red multimeter probe on `+` and the black probe on `-`. Expect about **+5 V**. If you see a negative reading or the wrong voltage, unplug the adapter and resolve the polarity or part mismatch before connecting the panel. Repeat for the second adapter. [Waveshare polarity check](https://docs.waveshare.com/ESP32-S3-RGB-Matrix/WLED#2-safety-precautions)
 3. Unplug the adapter again. Attach the panel power lead's **VCC/+5V** wire to the adapter terminal marked **+**, and its **GND** wire to **−**. On the expected lead, red is VCC and black is GND. Confirm against the panel's markings. Tighten the terminals on the bare wire, check for stray strands, and tug each wire gently. Seat the keyed VH4 plug in panel 1's power socket.
-4. Connect a ribbon from the controller's **HUB75** connector to panel 1 **IN**, with the ribbon keyed at both ends. Leave the controller's auxiliary power header empty. The USB cable powers the controller and adapter 1 powers the panel.
+4. Turn the controller over. The black socket with **two rows of eight holes** on its underside is the HUB75 connector. Seat that socket straight onto panel 1's **IN** pins (`JIN` on some panels), with the blue board and its **BOOT** and **RESET** buttons facing out. Match the orientation in [Waveshare's direct-mount photo](https://docs.waveshare.com/ESP32-S3-RGB-Matrix#interface-introduction) and stop if it takes force or any pins sit outside the socket. If you need the controller mounted elsewhere, use a straight-through **2×8 male-to-female HUB75 extension**. The USB cable powers the controller and adapter 1 powers the panel.
 5. Set the panel upright. Plug in the panel adapter, then connect the controller USB. You should see a border, red, green and blue blocks, and **PANEL 1**. When the ESP32 reaches the server, it should switch to a United globe and `ORD>SFO`. The test pattern can transition quickly. Stop the API and reset the controller if you need the pattern to stay on.
 
 ## 4. Add panel 2 and mount the display
 
 1. Unplug controller USB and both adapters. Set the panels side by side with the same orientation and **panel 1 on the left as you look at the LEDs**. From the back, that puts panel 1 on your right.
-2. Keep the first ribbon where it is. Run the second ribbon from panel 1 **OUT** into panel 2 **IN**. Wire adapter 2 to panel 2's power lead using the same polarity check and terminal steps. Keep the adapter **+5 V** outputs separate. The HUB75 ribbon carries the common signal ground. If a supplied power lead has a spare plug, secure it away from the PCB.
+2. Leave the controller seated on panel 1 **IN**. Run the 16-pin ribbon with a keyed plug at each end from panel 1 **OUT** into panel 2 **IN**. Wire adapter 2 to panel 2's power lead using the same polarity check and terminal steps. Keep the adapter **+5 V** outputs separate. The HUB75 ribbon carries the common signal ground. If a supplied power lead has a spare plug, secure it away from the PCB.
 3. Power both panels, reconnect the controller to the Mac, change `panelCount` back to **2**, and upload. Expect **PANEL 1** on the left, **PANEL 2** on the right, and then one flight card across both panels. Recheck the chain order if the numbers appear reversed.
 4. After the bench test, unplug all power. Fasten the panels through their existing mounting points to a rigid backer with spacers or standoffs. Test screw depth before tightening so the screws cannot reach a PCB or bottom out. Keep the rear electronics and terminals clear of metal, leave space behind the panels for airflow and plugs, and secure the cables to take strain off the connectors. For standalone power, use a 5 V USB charger for the controller and keep the two dedicated panel adapters.
 
 ```text
-Data:  ESP32 HUB75 ───► [IN  Panel 1  OUT] ───► [IN  Panel 2]
+Data:  ESP32 socket → [IN  Panel 1  OUT] ── ribbon ──► [IN  Panel 2]
 Power: USB → ESP32       5 V adapter 1 → VH4    5 V adapter 2 → VH4
 Front:                         LEFT                    RIGHT
 ```
@@ -67,7 +67,7 @@ The default is Chicago O'Hare within 75 nautical miles. Override it with `--lat`
 | No new Arduino port | Use a known USB data cable, connect directly, and use **BOOT** + **RST**. |
 | Upload succeeds, but the board keeps resetting | Check **OPI 80MHz** for flash, 32 MB flash and **OPI PSRAM**. |
 | Wi-Fi connects, but requests fail | Test the exact LAN URL from the phone. Check the Mac's current IP, the terminal running Python, and the firewall. |
-| Serial says it drew a card, but a panel is dark | Power off everything. Check +5 V, ground, the ribbon key, and **IN** versus **OUT**. |
+| Serial says it drew a card, but a panel is dark | Power off everything. Check +5 V and ground, and verify the controller socket is fully seated on **IN** in the orientation shown by Waveshare. |
 | Only the second panel stays dark | Check adapter 2 and the **panel 1 OUT → panel 2 IN** ribbon. Confirm firmware uses `panelCount = 2`. |
 | Rows are scrambled or the last column is missing | Confirm the panel is 64×64 and 1/32 scan, and inspect the panel driver's IC marking. Some FM6126A revisions need driver initialization or a clock phase change. [HUB75 panel troubleshooting](https://github.com/mrcodetastic/ESP32-HUB75-MatrixPanel-DMA/tree/3.1.0) |
 | Pattern stays on with HTTP 503 | The server is warming up or the upstream flight feed failed. In mock mode, a 503 points to a different server. |
