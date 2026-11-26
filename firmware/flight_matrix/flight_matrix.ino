@@ -53,6 +53,9 @@ struct FlightCard {
   String altitude;
   String speed;
   String distance;
+  radar_display::Target mapPosition{};
+  int mapAgeSeconds = -1;
+  int mapRadius = 0;
 
   bool operator==(const FlightCard& other) const {
     return iconPath == other.iconPath && airline == other.airline && route == other.route &&
@@ -81,14 +84,12 @@ String displayedWeatherJson;
 GFXcanvas16 planeFrame(32, 9);
 GFXcanvas16 weatherFrame(20, 20);
 GFXcanvas16 radarFrame(displayWidth, radar_display::mapHeight);
-constexpr int maxFlightMapTargets = panelCount == 1 ? 4 : 8;
-radar_display::Target flightTargets[maxFlightMapTargets];
 String radarPayload;
 unsigned long radarFetchedMs = 0;
 unsigned long flightPageChangedMs = 0;
-int flightTargetCount = 0;
 int displayedRadarFrame = -1;
-bool showingFlightMap = false;
+enum class FlightPage { Card, Preview, PreviewedCard };
+FlightPage flightPage = FlightPage::Card;
 constexpr int forecastIconSize = 30;
 uint16_t forecastIconPixels[forecastIconSize * forecastIconSize];
 constexpr int forecastColumns = panelCount == 1 ? 3 : 6;
@@ -229,6 +230,10 @@ bool fetchFlight(FlightCard& card) {
   card.altitude = formattedMeasure(flight["altitude_ft"], "FT");
   card.speed = formattedMeasure(flight["groundspeed_kt"], "KT");
   card.distance = formattedMeasure(flight["distance_nm"], "NM", 1);
+  const JsonObjectConst position = flight["map_position"].as<JsonObjectConst>();
+  card.mapPosition = {position["east"] | 2000, position["north"] | 2000, position["heading"] | -1};
+  card.mapAgeSeconds = position["age_seconds"] | -1;
+  card.mapRadius = position["radius_nm"] | 0;
 
   const char* origin = flight["origin"] | "";
   const char* destination = flight["destination"] | "";
@@ -336,9 +341,22 @@ void drawFlightCard(const FlightCard& card) {
   }
 }
 
+void showSelectedFlight() {
+  drawFlightCard(displayedCard);
+  Serial.printf("Drew flight card: %s\n", displayedCard.callsign.isEmpty() ? "no flight" : displayedCard.callsign.c_str());
+}
+
 void updateCurrentFlight() {
   FlightCard next;
-  if (!fetchFlight(next) || !matrixReady || (cardDisplayed && next == displayedCard)) {
+  if (!matrixReady || !fetchFlight(next)) {
+    return;
+  }
+  const auto& position = next.mapPosition;
+  const bool showPreview = radarFrame.getBuffer() && !next.callsign.isEmpty() && next.callsign.length() <= 8 &&
+                           next.mapAgeSeconds >= 0 && next.mapAgeSeconds <= 420 && next.mapRadius > 0 &&
+                           position.east >= -1000 && position.east <= 1000 &&
+                           position.north >= -1000 && position.north <= 1000;
+  if (!showPreview && cardDisplayed && next == displayedCard) {
     return;
   }
 
@@ -349,13 +367,18 @@ void updateCurrentFlight() {
     }
     memcpy(displayedIcon, pixels, sizeof(displayedIcon));
   }
-  drawFlightCard(next);
   displayedCard = next;
-  if (!cardDisplayed) {
-    flightPageChangedMs = millis();
-  }
   cardDisplayed = true;
-  Serial.printf("Drew flight card: %s\n", next.callsign.isEmpty() ? "no flight" : next.callsign.c_str());
+  if (showPreview) {
+    flightPage = FlightPage::Preview;
+    flightPageChangedMs = millis();
+    matrix.clearScreen();
+    drawRadarHeader(panelCount == 2 ? "NEXT FLIGHT" : "NEXT", String(next.mapAgeSeconds / 60) + "M",
+                    "N UP  " + String(next.mapRadius) + "NM");
+    Serial.printf("Flight preview: %s\n", displayedCard.callsign.c_str());
+  } else {
+    showSelectedFlight();
+  }
 }
 
 void drawCondition(const String& condition, int x, int y, uint16_t color) {
@@ -524,41 +547,6 @@ void drawRadarHeader(const String& title, const String& age, const String& foote
   drawCompactWeatherText("HOME", displayWidth - 18, 63, radar_display::amber);
 }
 
-bool loadFlightMap() {
-  StreamString body;
-  if (!fetchBody(serverUrl("/api/flight-map"), "application/json", maxJsonBytes, body)) {
-    return false;
-  }
-  JsonDocument snapshot;
-  if (deserializeJson(snapshot, body.c_str(), body.length())) {
-    return false;
-  }
-  const int age = snapshot["age_seconds"] | -1;
-  const int radius = snapshot["radius_nm"] | 0;
-  const JsonArrayConst aircraft = snapshot["aircraft"].as<JsonArrayConst>();
-  if (age < 0 || age > 420 || radius <= 0 || aircraft.isNull()) {
-    return false;
-  }
-  flightTargetCount = 0;
-  for (JsonObjectConst plane : aircraft) {
-    const String callsign = plane["callsign"] | "";
-    const int east = plane["east"] | 2000;
-    const int north = plane["north"] | 2000;
-    if (callsign.isEmpty() || callsign.length() > 8 || east < -1000 || east > 1000 || north < -1000 || north > 1000) {
-      continue;
-    }
-    flightTargets[flightTargetCount++] = {callsign, east, north, plane["heading"] | (plane["track"] | -1)};
-    if (flightTargetCount == maxFlightMapTargets) {
-      break;
-    }
-  }
-  matrix.clearScreen();
-  drawRadarHeader(displayWidth == 128 ? "AIR TRAFFIC" : "AIR", String(age / 60) + "M",
-                  "N UP  " + String(radius) + "NM");
-  Serial.printf("Flight page: map (%d aircraft)\n", flightTargetCount);
-  return true;
-}
-
 bool loadWeatherRadar() {
   StreamString body;
   if (!fetchBody(serverUrl("/api/radar"), "application/octet-stream",
@@ -697,9 +685,8 @@ void checkModeButton(unsigned long now) {
 
   weatherMode = !weatherMode;
   weatherPage = WeatherPage::Now;
-  showingFlightMap = false;
+  flightPage = FlightPage::Card;
   weatherPageChangedMs = now;
-  flightPageChangedMs = now;
   pollNow = true;
   Serial.printf("Display mode: %s\n", weatherMode ? "weather" : "flights");
   if (!matrixReady) {
@@ -754,21 +741,21 @@ void updateWeatherPage(unsigned long now) {
 }
 
 void updateFlightPage(unsigned long now) {
-  if (!matrixReady || weatherMode || !cardDisplayed || !radarFrame.getBuffer()) {
+  if (weatherMode || flightPage == FlightPage::Card) {
     return;
   }
-  const auto duration = showingFlightMap ? flightMapMs : flightDetailMs;
+  const auto duration = flightPage == FlightPage::Preview ? flightMapMs : flightDetailMs;
   if (now - flightPageChangedMs < duration) {
     return;
   }
-  if (showingFlightMap) {
-    showingFlightMap = false;
-    drawFlightCard(displayedCard);
+  if (flightPage == FlightPage::Preview) {
+    flightPage = FlightPage::PreviewedCard;
+    flightPageChangedMs = now;
+    showSelectedFlight();
+  } else {
+    flightPage = FlightPage::Card;
     pollNow = true;
-  } else if (WiFi.status() == WL_CONNECTED) {
-    showingFlightMap = loadFlightMap();
   }
-  flightPageChangedMs = millis();
 }
 
 void updateAnimation(unsigned long now) {
@@ -796,8 +783,8 @@ void updateAnimation(unsigned long now) {
       matrix.drawRGBBitmap(panelCount == 1 ? 44 : 54, panelCount == 1 ? 0 : 4,
                            weatherFrame.getBuffer(), weatherFrame.width(), weatherFrame.height());
     }
-  } else if (showingFlightMap) {
-    radar_display::drawTraffic(radarFrame, flightTargets, flightTargetCount, displayedCard.callsign, tick);
+  } else if (flightPage == FlightPage::Preview) {
+    radar_display::drawTraffic(radarFrame, displayedCard.mapPosition, displayedCard.callsign, tick);
     matrix.drawRGBBitmap(0, 10, radarFrame.getBuffer(), radarFrame.width(), radarFrame.height());
   } else if (cardDisplayed && !displayedCard.iconPath.isEmpty() && planeFrame.getBuffer()) {
     animation::drawPlane(planeFrame, tick);
@@ -855,7 +842,7 @@ void loop() {
   if (useHttps && time(nullptr) < earliestValidTime) {
     return;
   }
-  if (!weatherMode && showingFlightMap) {
+  if (!weatherMode && flightPage != FlightPage::Card) {
     return;
   }
 

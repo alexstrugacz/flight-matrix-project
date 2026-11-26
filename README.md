@@ -70,7 +70,7 @@ Live mode also returns `200` with `status: "no_flight"` when the snapshot yields
 
 ### Flight map
 
-The flight page shows the card for 20 seconds and the map for 10 seconds. The house marks the configured center, rounded to two decimal places. The map points north and plots aircraft at their last observed ADS-B positions, with the current callsign highlighted. `GET /api/flight-map` uses the same five-minute snapshot as the card and returns offsets from the center and the snapshot age.
+The flight page previews one aircraft on the map for 10 seconds, then shows that aircraft’s details for 20 seconds. The house marks the configured center, rounded to two decimal places. The map points north and shows the selected aircraft’s last observed ADS-B position and heading when available. The API sends the preview position and details on the same card so a snapshot refresh cannot change which flight follows the preview. `GET /api/flight-map` also exposes the nearby positions and snapshot age.
 
 ### Weather mode
 

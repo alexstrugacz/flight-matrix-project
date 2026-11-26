@@ -22,7 +22,6 @@ constexpr uint16_t bright = 0xAFFF;
 constexpr float degreesToRadians = 0.01745329f;
 
 struct Target {
-  String callsign;
   int east;
   int north;
   int heading;
@@ -73,7 +72,7 @@ inline void drawHome(GFXcanvas16& frame, Point home, uint16_t fillColor = backgr
 }
 
 inline void drawPlane(GFXcanvas16& frame, Point point, int heading, uint16_t color) {
-  if (heading < 0) {
+  if (heading < 0 || heading >= 360) {
     frame.drawCircle(point.x, point.y, 2, color);
     return;
   }
@@ -102,7 +101,7 @@ inline Point targetPoint(const Target& target, Point home, int rx, int ry) {
   return {home.x + (target.east * rx) / 1000, home.y - (target.north * ry) / 1000};
 }
 
-inline void drawTraffic(GFXcanvas16& frame, const Target* targets, int count, const String& focus, uint32_t tick) {
+inline void drawTraffic(GFXcanvas16& frame, const Target& target, const String& callsign, uint32_t tick) {
   constexpr uint16_t flightBackground = 0x0000;
   constexpr uint16_t flightGrid = 0x1104;
   constexpr uint16_t flightSweep = 0x12C6;
@@ -112,114 +111,48 @@ inline void drawTraffic(GFXcanvas16& frame, const Target* targets, int count, co
   const int ry = home.y - 6;
   drawGrid(frame, home, rx, ry, tick, flightBackground, flightGrid, flightSweep);
 
-  // Four full-height callsign slots per side keep text legible in dense traffic.
-  constexpr int slots = 8;
-  constexpr int labelHeight = 9;
-  Point iconPoints[slots];
-  const Point offsets[] = {{0, 0}, {12, 0}, {-12, 0}, {0, -12}, {0, 12},
-                           {12, -12}, {-12, -12}, {12, 12}, {-12, 12}};
-  Label labels[slots] = {};
-  int labelTarget[slots];
-  for (int& target : labelTarget) target = -1;
-  const bool compact = frame.width() < 100;
-  const int glyphWidth = compact ? 4 : 6;
+  const Point actual = targetPoint(target, home, rx, ry);
+  Point plane = actual;
   const Label house = {home.x - 5, home.y - 5, 11, 11};
-  count = min(count, slots);
+  if (overlaps({plane.x - 5, plane.y - 5, 11, 11}, house)) {
+    plane.x += plane.x < home.x ? -12 : 12;
+    frame.drawLine(actual.x, actual.y, plane.x, plane.y, flightSweep);
+    frame.drawPixel(actual.x, actual.y, bright);
+  }
+  const Label aircraft = {plane.x - 5, plane.y - 5, 11, 11};
 
-  for (int i = 0; i < count; ++i) {
-    const Point actual = targetPoint(targets[i], home, rx, ry);
-    iconPoints[i] = actual;
-    for (const Point offset : offsets) {
-      const Point icon = {actual.x + offset.x, actual.y + offset.y};
-      if (icon.x < 5 || icon.y < 5 || icon.x >= frame.width() - 5 || icon.y >= frame.height() - 5 ||
-          overlaps({icon.x - 5, icon.y - 5, 11, 11}, house)) {
-        continue;
-      }
-      bool occupied = false;
-      for (int j = 0; j < i; ++j) {
-        occupied = occupied || (abs(icon.x - iconPoints[j].x) < 10 && abs(icon.y - iconPoints[j].y) < 10);
-      }
-      if (!occupied) {
-        iconPoints[i] = icon;
-        if (offset.x || offset.y) {
-          frame.drawLine(actual.x, actual.y, icon.x, icon.y, flightSweep);
-          frame.drawPixel(actual.x, actual.y, bright);
-        }
-        break;
-      }
+  constexpr int labelHeight = 9;
+  const int width = callsign.length() * 6 + 2;
+  const int centered = constrain(plane.x - width / 2, 1, frame.width() - width - 1);
+  const Label right = {plane.x + 7, plane.y - 4, width, labelHeight};
+  const Label left = {plane.x - width - 6, plane.y - 4, width, labelHeight};
+  const bool rightOfHome = plane.x >= home.x;
+  const Label candidates[] = {
+    rightOfHome ? right : left, rightOfHome ? left : right,
+    {centered, plane.y - labelHeight - 6, width, labelHeight},
+    {centered, plane.y + 6, width, labelHeight},
+  };
+  Label label = {centered, plane.y < home.y ? frame.height() - labelHeight - 1 : 1, width, labelHeight};
+  for (const Label candidate : candidates) {
+    if (candidate.x >= 1 && candidate.y >= 1 && candidate.x + width < frame.width() &&
+        candidate.y + labelHeight < frame.height() && !overlaps(candidate, house) && !overlaps(candidate, aircraft)) {
+      label = candidate;
+      break;
     }
   }
 
-  for (int i = 0; i < count; ++i) {
-    const auto& target = targets[i];
-    const Point point = iconPoints[i];
-    const int width = target.callsign.length() * glyphWidth + 2;
-    int bestScore = 10000;
-    int bestSlot = -1;
-    Label bestLabel = {};
-    for (int slot = 0; slot < slots; ++slot) {
-      if (labelTarget[slot] >= 0) {
-        continue;
-      }
-      const bool right = slot % 2;
-      const Label label = {right ? frame.width() - width - 1 : 1, 1 + (slot / 2) * 11, width, labelHeight};
-      if (overlaps(label, house)) {
-        continue;
-      }
-      bool occupied = false;
-      for (int k = 0; k < slots; ++k) {
-        if (labelTarget[k] >= 0 && overlaps(label, labels[k])) {
-          occupied = true;
-        }
-      }
-      if (occupied) {
-        continue;
-      }
-      const int innerEdge = right ? label.x : label.x + label.width;
-      int score = abs(point.x - innerEdge) + 2 * abs(point.y - (label.y + 4));
-      for (int k = 0; k < count; ++k) {
-        const Point other = iconPoints[k];
-        if (overlaps(label, {other.x - 5, other.y - 5, 11, 11})) {
-          score += 128;
-        }
-      }
-      if (score < bestScore) {
-        bestScore = score;
-        bestSlot = slot;
-        bestLabel = label;
-      }
-    }
-    if (bestSlot >= 0) {
-      labels[bestSlot] = bestLabel;
-      labelTarget[bestSlot] = i;
-      const int innerEdge = bestSlot % 2 ? bestLabel.x - 1 : bestLabel.x + bestLabel.width;
-      frame.drawLine(point.x, point.y, innerEdge, bestLabel.y + 4, labelLine);
-    }
-  }
-
-  for (int i = 0; i < count; ++i) {
-    const auto& target = targets[i];
-    const uint16_t color = target.callsign == focus ? bright : pale;
-    drawPlane(frame, iconPoints[i], target.heading, color);
-  }
+  const int anchorX = constrain(plane.x, label.x, label.x + label.width - 1);
+  const int anchorY = constrain(plane.y, label.y, label.y + label.height - 1);
+  frame.drawLine(plane.x, plane.y, anchorX, anchorY, labelLine);
   drawHome(frame, home, flightBackground);
-
-  frame.setFont(compact ? &TomThumb : nullptr);
+  drawPlane(frame, plane, target.heading, bright);
+  frame.fillRect(label.x, label.y, label.width, label.height, flightBackground);
+  frame.setFont(nullptr);
   frame.setTextWrap(false);
   frame.setTextSize(1);
-  for (int slot = 0; slot < slots; ++slot) {
-    const int targetIndex = labelTarget[slot];
-    if (targetIndex < 0) {
-      continue;
-    }
-    const auto& target = targets[targetIndex];
-    const Label& label = labels[slot];
-    frame.fillRect(label.x, label.y, label.width, label.height, flightBackground);
-    frame.setCursor(label.x + 1, label.y + (compact ? 6 : 1));
-    frame.setTextColor(target.callsign == focus ? bright : 0xFFFF);
-    frame.print(target.callsign);
-  }
-  frame.setFont(nullptr);
+  frame.setCursor(label.x + 1, label.y + 1);
+  frame.setTextColor(0xFFFF);
+  frame.print(callsign);
 }
 
 inline void drawWeather(GFXcanvas16& frame, const uint8_t* pixels, int homeX, int homeY, uint32_t tick) {

@@ -237,7 +237,12 @@ class LiveFlights:
                 self._card = self._cards[0]
                 self._cards.rotate(-1)
                 self._rotate_at = now + ROTATION_SECONDS
-            return self._card
+            card = self._card
+        position = card.get("map_position")
+        if not position:
+            return card
+        age = max(0, round(time() - position["observed"])) if position["observed"] is not None else None
+        return {**card, "map_position": {**position, "age_seconds": age}}
 
     @property
     def flight_map(self):
@@ -296,7 +301,15 @@ class LiveFlights:
         route_rows = self.fetch_route_rows(candidates) if candidates and self._airlabs_key else ()
         cards = [build_live_card(candidate, snapshot_ms, route_rows, swim=self._swim, blocked=blocked)
                  for candidate in candidates]
-        return cards, build_flight_map(self.center, self.radius_nm, candidates, snapshot_ms)
+        flight_map = build_flight_map(self.center, self.radius_nm, candidates, snapshot_ms)
+        for card, (plane, _, _), target in zip(cards, candidates, flight_map["aircraft"]):
+            # The preview and detail card should survive a feed refresh as one selection.
+            card["map_position"] = {
+                "east": target["east"], "north": target["north"], "heading": target["heading"],
+                "radius_nm": self.radius_nm,
+                "observed": snapshot_ms / 1000 - plane["seen_pos"] if is_number(snapshot_ms) else None,
+            }
+        return cards, flight_map
 
     def fetch_route_rows(self, candidates):
         if monotonic() < self._route_retry_at:
